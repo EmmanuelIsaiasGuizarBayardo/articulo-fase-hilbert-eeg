@@ -60,12 +60,14 @@ pip install -e . --no-deps
 Los parámetros están en `configs/phase_canonicity.yaml`. Desde la raíz del proyecto:
 
 ```
+uv run python tools/download_lemon.py --out RUTA_FUERA_DEL_PROYECTO --n-subjects 3
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity ingest --source-dir RUTA --pattern "sub-*_{ACQ}.set" --acq eo=EO ec=EC --line-freq 50
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity run
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity figures
 ```
 
-`ingest` convierte el dataset original a BIDS-EEG en `data/raw/` una sola vez y no
+`tools/download_lemon.py` baja el EEG preprocesado de LEMON fuera del proyecto,
+reanudable y solo con sujetos completos; `ingest` convierte el dataset original a BIDS-EEG en `data/raw/` una sola vez y no
 sobrescribe; `run` escribe en `results/phase_canonicity/` un CSV por canal y banda, con
 la semilla, el SHA y el estado del árbol en sus columnas `run_*`; `figures` genera los
 PDF con `figuras-cientificas` y su revisión de daltonismo.
