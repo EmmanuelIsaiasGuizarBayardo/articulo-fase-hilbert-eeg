@@ -17,11 +17,15 @@ charset-normalizer==3.5.3
     # via requests
 cloudpickle==3.1.3
     # via joblib
+cmcrameri==1.10
+    # via figuras-cientificas
 colorama==0.4.6 ; sys_platform == 'win32'
     # via
     #   ipython
     #   pytest
     #   tqdm
+colorspacious==1.1.2
+    # via figuras-cientificas
 comm==0.2.3
     # via ipykernel
 contourpy==1.4.0
@@ -36,6 +40,8 @@ distlib==0.4.4
     # via virtualenv
 executing==2.3.0
     # via stack-data
+figuras-cientificas @ git+https://github.com/EmmanuelIsaiasGuizarBayardo/figuras-cientificas@0367c12540bcec705099c032b2785cfa2333f17d
+    # via articulo-fase-hilbert-eeg
 filelock==4.3.1
     # via
     #   python-discovery
@@ -75,12 +81,18 @@ markupsafe==3.0.4
 matplotlib==3.11.2
     # via
     #   articulo-fase-hilbert-eeg
+    #   cmcrameri
+    #   figuras-cientificas
     #   mne
 matplotlib-inline==0.2.2
     # via
     #   ipykernel
     #   ipython
 mne==1.13.2
+    # via
+    #   articulo-fase-hilbert-eeg
+    #   mne-bids
+mne-bids==0.20.0
     # via articulo-fase-hilbert-eeg
 narwhals==2.29.0
     # via scikit-learn
@@ -91,14 +103,19 @@ nodeenv==1.12.0
 numpy==2.5.5
     # via
     #   articulo-fase-hilbert-eeg
+    #   cmcrameri
+    #   colorspacious
     #   contourpy
     #   matplotlib
     #   mne
+    #   mne-bids
     #   pandas
     #   scikit-learn
     #   scipy
+    #   specparam
 packaging==26.4
     # via
+    #   cmcrameri
     #   ipykernel
     #   lazy-loader
     #   matplotlib
@@ -113,7 +130,9 @@ parso==0.8.7
 pexpect==4.9.0 ; sys_platform != 'emscripten' and sys_platform != 'win32'
     # via ipython
 pillow==13.0.0
-    # via matplotlib
+    # via
+    #   figuras-cientificas
+    #   matplotlib
 platformdirs==4.14.8
     # via
     #   jupyter-core
@@ -166,7 +185,11 @@ scipy==1.18.1
     # via
     #   articulo-fase-hilbert-eeg
     #   mne
+    #   mne-bids
     #   scikit-learn
+    #   specparam
+specparam==2.0.0rc7
+    # via articulo-fase-hilbert-eeg
 stack-data==0.6.3
     # via ipython
 threadpoolctl==3.8.0
