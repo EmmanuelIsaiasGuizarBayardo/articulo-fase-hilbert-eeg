@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "Si usas este proyecto en un trabajo académico, cítalo así."
+title: "Fase de Hilbert del EEG en bandas canónicas"
+abstract: "Canonicidad de la fase de Hilbert del EEG filtrado, calibrada contra modelos nulos."
+type: software
+license: MIT
+repository-code: "https://github.com/EmmanuelIsaiasGuizarBayardo/articulo-fase-hilbert-eeg"
+version: "0.1.0"
+
+# Autores: quienes aparecen al citar. Cada uno tiene su sección en CREDITS.md
+# con el mismo nombre; .standard/tests/test_standard_governance.py verifica la correspondencia.
+authors:
+  - given-names: "Emmanuel Isaías"
+    family-names: "Guízar Bayardo"
+
+# Datos y software de terceros: su referencia formal vive solo aquí.
+# references:
+#   - type: data
+#     title: "Título del dataset"
+#     doi: "10.xxxx/..."   # con versión, si el repositorio versiona sus DOI
+#     license: CC0-1.0
+#     authors:
+#       - family-names: "Apellido"
+#         given-names: "Nombre"

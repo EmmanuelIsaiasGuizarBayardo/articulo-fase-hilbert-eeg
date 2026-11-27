@@ -1,0 +1,19 @@
+# Gestionado por Copier: no editar a mano. Registra los rasgos del proyecto.
+_commit: v0.9.0
+_src_path: gh:EmmanuelIsaiasGuizarBayardo/plantilla-proyecto
+autor_apellidos: Guízar Bayardo
+autor_nombres: Emmanuel Isaías
+contenido_didactico: false
+datos_de_personas: false
+descripcion: Canonicidad de la fase de Hilbert del EEG filtrado, calibrada contra
+    modelos nulos.
+entrada_propia: false
+investigacion: true
+nombre_proyecto: articulo-fase-hilbert-eeg
+operacion_en_vivo: false
+organizacion_github: EmmanuelIsaiasGuizarBayardo
+proyecto_dunne: false
+python_version: '3.12'
+senal_externa: false
+titulo: Fase de Hilbert del EEG en bandas canónicas
+usa_gpu: false
