@@ -4,6 +4,21 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-11-27: piloto válido en LEMON y diagnóstico espectral por banda
+
+- **Qué se hizo y con qué parámetros:** `run` con la configuración por omisión sobre
+  3 sujetos de LEMON (6 registros), tras corregir los cortes. 27.6 min en total,
+  incluidos los 6 mapas.
+- **Datos:** sub-010002, sub-010003 y sub-010004, EO y EC; 471 a 480 s útiles en 8 o
+  9 segmentos por registro, que coinciden con los bloques de un minuto del protocolo.
+- **Qué se observó:** `control` entre 0.049 y 0.051. Nulo A entre 4 y 8 % en todas
+  las bandas. Nulo B: alfa 11 % (EO) frente a 20 % (EC); delta y theta 6 a 8 %; beta
+  ~24 % en ambas condiciones, como en S079. Para diagnosticar beta sin repetir la
+  corrida, cada fila guarda ahora la altura del pico de *specparam* en su banda, los
+  parámetros aperiódicos y el r² del ajuste. `ingest` omite lo ya convertido.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** nuevo; antecede a la corrida completa de 202 sujetos.
+
 ## 2026-11-27: los cortes de EEGLAB son puntuales
 
 - **Qué se hizo y con qué parámetros:** el piloto con 3 sujetos de LEMON usó solo

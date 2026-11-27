@@ -71,6 +71,9 @@ def test_oscillation_beats_aperiodic_null_only_in_its_band(config):
     }
     assert rows["alpha"]["frac_ratio_b"] > 0.5
     assert rows["alpha"]["alpha_height"] > 0
+    assert rows["alpha"]["peak_height"] > 0
+    assert rows["delta"]["peak_height"] == 0
+    assert 0 < rows["alpha"]["fit_r2"] <= 1
 
 
 def test_config_rejects_inverted_band(config):
@@ -142,3 +145,16 @@ def test_zero_boundary_durations_keeps_bad_spans():
     raw = _raw_with_annotations(60, [(20.0, 15.0, "boundary"), (40.0, 5.0, "BAD_x")])
     pc.zero_boundary_durations(raw)
     assert list(raw.annotations.duration) == [0.0, 5.0]
+
+
+def test_peak_height_picks_the_band_and_ignores_others():
+    fit = pc.AperiodicFit(
+        offset=0.0,
+        exponent=1.0,
+        f_floor=1.0,
+        alpha_height=1.2,
+        peaks=np.array([[10.0, 1.2, 2.0], [20.0, 0.4, 3.0], [22.0, 0.7, 2.0]]),
+    )
+    assert fit.peak_height((8.0, 13.0)) == 1.2
+    assert fit.peak_height((13.0, 30.0)) == 0.7
+    assert fit.peak_height((1.0, 4.0)) == 0.0

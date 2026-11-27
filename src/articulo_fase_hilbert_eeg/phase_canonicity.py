@@ -367,6 +367,26 @@ class AperiodicFit:
     exponent: float
     f_floor: float
     alpha_height: float
+    peaks: FloatArray = field(default_factory=lambda: np.empty((0, 3)))
+    r_squared: float = float("nan")
+
+    def peak_height(self, band: tuple[float, float]) -> float:
+        """Altura del pico más alto con frecuencia central dentro de ``band``.
+
+        Parameters
+        ----------
+        band : tuple of float
+            Banda ``(bajo, alto)`` en Hz.
+
+        Returns
+        -------
+        float
+            Altura sobre el fondo (log10 potencia); 0 si no hay pico en la banda.
+        """
+        if not self.peaks.size:
+            return 0.0
+        inside = (self.peaks[:, 0] >= band[0]) & (self.peaks[:, 0] < band[1])
+        return float(self.peaks[inside, 1].max()) if inside.any() else 0.0
 
     def amplitude(self, n_times: int, sfreq: float) -> FloatArray:
         """Raíz de la PSD aperiódica en ``np.fft.rfftfreq(n_times, 1/sfreq)``.
@@ -453,6 +473,8 @@ def fit_aperiodic(
         exponent=float(exponent),
         f_floor=float(params["freq_range"][0]),
         alpha_height=float(in_alpha[:, 1].max()) if in_alpha.size else 0.0,
+        peaks=peaks if peaks.size else np.empty((0, 3)),
+        r_squared=float(model.get_metrics("gof_rsquared")),
     )
 
 
@@ -634,7 +656,9 @@ def analyze_channel(task: ChannelTask) -> list[dict[str, float | str]]:
     list of dict
         Una fila por banda con ``frac_ratio_{a,b}``, ``frac_error_{a,b}``,
         ``control`` (un sustituto como dato: debe rondar 5 %), ``p_negative_if``,
-        ``p_negative_if_rice``, ``alpha_height``, ``n_windows`` y ``usable_s``.
+        ``p_negative_if_rice``, ``alpha_height``, ``peak_height`` (pico de
+        *specparam* en la banda), ``aperiodic_exponent``, ``aperiodic_offset``,
+        ``fit_r2``, ``n_windows`` y ``usable_s``.
     """
     cfg, sfreq = task.config, task.sfreq
     rng = np.random.default_rng(task.seed)
@@ -647,6 +671,10 @@ def analyze_channel(task: ChannelTask) -> list[dict[str, float | str]]:
         row: dict[str, float | str] = {
             "band": band_name,
             "alpha_height": fit.alpha_height,
+            "peak_height": fit.peak_height(band),
+            "aperiodic_exponent": fit.exponent,
+            "aperiodic_offset": fit.offset,
+            "fit_r2": fit.r_squared,
             "p_negative_if": float(np.mean(inst_freq < 0)),
             "p_negative_if_rice": _rice_over_segments(
                 gauss, band, sfreq, cfg.filter_order
@@ -972,7 +1000,8 @@ def ingest(
 ) -> list[Path]:
     """Convierte un dataset ajeno a BIDS-EEG en ``data/raw``, una sola vez.
 
-    Es el único punto que escribe en ``data/raw``; no sobrescribe nada existente.
+    Es el único punto que escribe en ``data/raw``; no sobrescribe nada existente y
+    omite lo ya convertido, así que se puede repetir al ampliar la descarga.
 
     Parameters
     ----------
@@ -994,11 +1023,11 @@ def ingest(
     Returns
     -------
     list of Path
-        Archivos BIDS escritos.
+        Archivos BIDS escritos en esta llamada (los omitidos no se cuentan).
     """
     from mne_bids import BIDSPath, write_raw_bids
 
-    written = []
+    written, found = [], False
     for acq, token in acq_map.items():
         for source in sorted(source_dir.rglob(pattern.replace("{ACQ}", token))):
             label = subject or re.sub(r"^sub-", "", source.stem.split("_")[0])
@@ -1011,9 +1040,15 @@ def ingest(
                 datatype="eeg",
                 root=bids_root,
             )
-            write_raw_bids(raw, path, overwrite=False, verbose="error")
+            try:
+                write_raw_bids(raw, path, overwrite=False, verbose="error")
+            except FileExistsError:
+                print(f"omitido (ya en BIDS): {source.name}", flush=True)
+                found = True
+                continue
             written.append(path.fpath)
-    if not written:
+            found = True
+    if not found:
         raise FileNotFoundError(
             f"Ningún archivo coincide con '{pattern}' en {source_dir}"
         )
