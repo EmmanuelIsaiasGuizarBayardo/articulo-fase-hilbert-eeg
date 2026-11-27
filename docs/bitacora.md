@@ -4,6 +4,20 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-11-27: análisis por segmentos contiguos
+
+- **Qué se hizo y con qué parámetros:** el preprocesamiento de LEMON deja marcas
+  `boundary` donde quitó tramos (sub-010002, EC: 250 Hz, 477 s, 247 anotaciones entre
+  cortes y marcadores). Filtro, Hilbert, sustitutos, ventanas y PSD de Welch pasan a
+  calcularse dentro de cada segmento contiguo; se descartan los menores de 4 s.
+  `run` guarda una parte por registro y reanuda.
+- **Datos:** prueba de ida y vuelta `.set` → BIDS → lectura con cortes sintéticos;
+  S079 sin cortes como control de regresión.
+- **Qué se observó:** los cortes sobreviven el ingreso y los marcadores de tarea no
+  parten la señal. S079 da los mismos resultados que en la entrada siguiente.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** corrección de método antes de la primera corrida sobre LEMON.
+
 ## 2026-11-27: canonicidad de fase en S079, contra los nulos A y B
 
 - **Qué se hizo y con qué parámetros:** `phase_canonicity run` con la configuración

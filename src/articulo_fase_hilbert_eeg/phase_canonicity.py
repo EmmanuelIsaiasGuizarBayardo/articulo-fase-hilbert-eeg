@@ -61,6 +61,9 @@ EPS = 1e-12  # evita dividir entre cero cuando A'/A se anula
 MONTAGE = "standard_1005"
 MNE_HEAD_RADIUS_M = 0.095  # radio de esfera por omisión de MNE
 SPHERE_FIT = 0.97  # deja el anillo inferior justo dentro del contorno
+CUT_PREFIXES = ("boundary", "bad", "edge")  # anotaciones que interrumpen la señal
+WELCH_WINDOW_S = 4.0  # ventana de Welch para la PSD del ajuste aperiódico
+NYQUIST_MARGIN = 0.45  # corte alto máximo del mapa, como fracción de sfreq
 DEFAULT_CONFIG = Path("configs") / "phase_canonicity.yaml"
 FloatArray = NDArray[np.floating]
 
@@ -347,27 +350,77 @@ def rice_negative_if_probability(xf: FloatArray, sfreq: float) -> float:
 
 @dataclass(frozen=True)
 class AperiodicFit:
-    """Componente aperiódica y pico alfa de un canal.
+    """Componente aperiódica ``P(f) = 10^offset / f^exponent`` y pico alfa.
 
     Attributes
     ----------
-    amplitude : ndarray
-        Raíz de la PSD aperiódica en ``np.fft.rfftfreq(n_times, 1/sfreq)``.
+    offset, exponent : float
+        Parámetros del ajuste aperiódico en modo ``fixed``.
+    f_floor : float
+        Frecuencia mínima ajustada; por debajo, la PSD se mantiene constante.
     alpha_height : float
         Altura del pico alfa sobre el fondo (log10 potencia); 0 si no hay pico.
     """
 
-    amplitude: FloatArray
+    offset: float
+    exponent: float
+    f_floor: float
     alpha_height: float
 
+    def amplitude(self, n_times: int, sfreq: float) -> FloatArray:
+        """Raíz de la PSD aperiódica en ``np.fft.rfftfreq(n_times, 1/sfreq)``.
 
-def fit_aperiodic(x: FloatArray, sfreq: float, params: dict[str, Any]) -> AperiodicFit:
+        Parameters
+        ----------
+        n_times : int
+            Muestras de la serie que se va a generar.
+        sfreq : float
+            Frecuencia de muestreo en Hz.
+
+        Returns
+        -------
+        ndarray of shape (n_times // 2 + 1,)
+            Amplitud espectral para :func:`colored_noise`.
+        """
+        grid = np.maximum(np.fft.rfftfreq(n_times, 1.0 / sfreq), self.f_floor)
+        return np.sqrt(10.0**self.offset / grid**self.exponent)
+
+
+def segment_psd(
+    segments: list[FloatArray], sfreq: float
+) -> tuple[FloatArray, FloatArray]:
+    """PSD de Welch promediada sobre segmentos contiguos, sin cruzar cortes.
+
+    Parameters
+    ----------
+    segments : list of ndarray
+        Segmentos contiguos de un canal, cada uno de al menos ``4 * sfreq`` muestras.
+    sfreq : float
+        Frecuencia de muestreo en Hz.
+
+    Returns
+    -------
+    freqs, psd : ndarray
+        Frecuencias y PSD ponderada por la duración de cada segmento.
+    """
+    nperseg = int(WELCH_WINDOW_S * sfreq)
+    spectra, weights = [], []
+    for segment in segments:
+        freqs, psd = welch(segment, sfreq, nperseg=nperseg)
+        spectra.append(psd)
+        weights.append(segment.size)
+    return freqs, np.average(spectra, axis=0, weights=weights)
+
+
+def fit_aperiodic(
+    segments: list[FloatArray], sfreq: float, params: dict[str, Any]
+) -> AperiodicFit:
     """Ajusta *specparam* en modo ``fixed`` y extrae el fondo y el pico alfa.
 
     Parameters
     ----------
-    x : ndarray of shape (n_times,)
-        Serie del canal.
+    segments : list of ndarray
+        Segmentos contiguos del canal.
     sfreq : float
         Frecuencia de muestreo en Hz.
     params : dict
@@ -376,11 +429,11 @@ def fit_aperiodic(x: FloatArray, sfreq: float, params: dict[str, Any]) -> Aperio
     Returns
     -------
     AperiodicFit
-        Amplitud aperiódica y altura del pico alfa.
+        Parámetros aperiódicos y altura del pico alfa.
     """
     from specparam import SpectralModel  # importación diferida: carga lenta
 
-    freqs, psd = welch(x, sfreq, nperseg=int(4 * sfreq))
+    freqs, psd = segment_psd(segments, sfreq)
     model = SpectralModel(
         peak_width_limits=params["peak_width_limits"],
         max_n_peaks=params["max_n_peaks"],
@@ -389,17 +442,17 @@ def fit_aperiodic(x: FloatArray, sfreq: float, params: dict[str, Any]) -> Aperio
     )
     model.fit(freqs, psd, params["freq_range"])
     offset, exponent = model.get_params("aperiodic")
-    grid = np.fft.rfftfreq(x.size, 1.0 / sfreq)
-    amplitude = np.sqrt(
-        10.0**offset / np.maximum(grid, params["freq_range"][0]) ** exponent
-    )
     peaks = np.atleast_2d(model.get_params("peak"))
     low, high = params["alpha_range"]
     in_alpha = (
         peaks[(peaks[:, 0] >= low) & (peaks[:, 0] <= high)] if peaks.size else peaks
     )
-    height = float(in_alpha[:, 1].max()) if in_alpha.size else 0.0
-    return AperiodicFit(amplitude=amplitude, alpha_height=height)
+    return AperiodicFit(
+        offset=float(offset),
+        exponent=float(exponent),
+        f_floor=float(params["freq_range"][0]),
+        alpha_height=float(in_alpha[:, 1].max()) if in_alpha.size else 0.0,
+    )
 
 
 def _exceedance(
@@ -414,6 +467,78 @@ def _exceedance(
     )
 
 
+# ── Segmentos contiguos ──────────────────────────────────────────────────────
+
+
+def contiguous_segments(raw: mne.io.BaseRaw, min_samples: int) -> list[slice]:
+    """Tramos sin discontinuidades, delimitados por anotaciones de corte.
+
+    El preprocesamiento de LEMON quita tramos con artefactos y deja marcas
+    ``boundary`` donde pega los restantes; filtrar o aplicar Hilbert a través de
+    ellas mezcla señal de instantes no contiguos. Las anotaciones ``bad*`` y
+    ``edge*`` se tratan igual, como intervalos excluidos.
+
+    Parameters
+    ----------
+    raw : mne.io.BaseRaw
+        Registro con anotaciones.
+    min_samples : int
+        Longitud mínima de un segmento útil; los más cortos se descartan.
+
+    Returns
+    -------
+    list of slice
+        Índices de muestra de cada segmento, en orden.
+    """
+    n_times, sfreq = raw.n_times, raw.info["sfreq"]
+    cuts = [0, n_times]
+    excluded = np.zeros(n_times, dtype=bool)
+    for annot in raw.annotations:
+        if not annot["description"].lower().startswith(CUT_PREFIXES):
+            continue
+        start = int(round((annot["onset"] - raw.first_time) * sfreq))
+        stop = start + max(int(round(annot["duration"] * sfreq)), 0)
+        cuts.append(min(max(start, 0), n_times))
+        excluded[max(start, 0) : min(stop, n_times)] = True
+    bounds = sorted(set(cuts))
+    segments = []
+    for a, b in zip(bounds[:-1], bounds[1:], strict=True):
+        keep = np.flatnonzero(~excluded[a:b]) + a
+        if keep.size >= min_samples and keep[-1] - keep[0] + 1 == keep.size:
+            segments.append(slice(int(keep[0]), int(keep[-1]) + 1))
+    return segments
+
+
+def _band_windows(
+    segments: list[FloatArray],
+    band: tuple[float, float],
+    sfreq: float,
+    config: CanonicityConfig,
+) -> tuple[FloatArray, FloatArray]:
+    """Estadísticos por ventana y frecuencia instantánea, segmento por segmento."""
+    window, step = int(config.window_s * sfreq), int(config.step_s * sfreq)
+    trim = int(config.trim_s * sfreq)
+    windows, freqs = [], []
+    for segment in segments:
+        series = canonicity_series(
+            bandpass(segment, band, sfreq, config.filter_order), sfreq, trim
+        )
+        windows.append(window_statistics(series, window, step))
+        freqs.append(series["if_hz"])
+    return np.concatenate(windows), np.concatenate(freqs)
+
+
+def _rice_over_segments(
+    segments: list[FloatArray], band: tuple[float, float], sfreq: float, order: int
+) -> float:
+    """Predicción de Rice promediada por duración sobre los segmentos."""
+    values = [
+        rice_negative_if_probability(bandpass(s, band, sfreq, order), sfreq)
+        for s in segments
+    ]
+    return float(np.average(values, weights=[s.size for s in segments]))
+
+
 # ── Análisis por canal y por registro ────────────────────────────────────────
 
 
@@ -423,8 +548,8 @@ class ChannelTask:
 
     Attributes
     ----------
-    x : ndarray
-        Serie del canal.
+    segments : tuple of ndarray
+        Segmentos contiguos del canal.
     sfreq : float
         Frecuencia de muestreo en Hz.
     seed : numpy.random.SeedSequence
@@ -433,62 +558,69 @@ class ChannelTask:
         Parámetros de la corrida.
     """
 
-    x: FloatArray
+    segments: tuple[FloatArray, ...]
     sfreq: float
     seed: np.random.SeedSequence
     config: CanonicityConfig
 
 
+def _gaussianize_segments(segments: tuple[FloatArray, ...]) -> list[FloatArray]:
+    """Gaussianiza el canal completo y lo vuelve a partir en sus segmentos."""
+    lengths = np.cumsum([s.size for s in segments])[:-1]
+    return np.split(gaussianize(np.concatenate(segments)), lengths)
+
+
+def _null_segments(
+    gauss: list[FloatArray], fit: AperiodicFit, sfreq: float, n: int, rng: Any
+) -> dict[str, list[list[FloatArray]]]:
+    """Realizaciones de ambos nulos, generadas segmento por segmento."""
+    return {
+        "a": [[ft_surrogate(s, rng) for s in gauss] for _ in range(n)],
+        "b": [
+            [colored_noise(fit.amplitude(s.size, sfreq), s.size, rng) for s in gauss]
+            for _ in range(n)
+        ],
+    }
+
+
 def analyze_channel(task: ChannelTask) -> list[dict[str, float | str]]:
     """Mide la canonicidad de un canal en todas las bandas, contra ambos nulos.
+
+    Filtro, Hilbert, sustitutos y ventanas se calculan dentro de cada segmento
+    contiguo; nada cruza un corte.
 
     Parameters
     ----------
     task : ChannelTask
-        Canal, frecuencia de muestreo, subsemilla y configuración.
+        Segmentos del canal, frecuencia de muestreo, subsemilla y configuración.
 
     Returns
     -------
     list of dict
         Una fila por banda con ``frac_ratio_{a,b}``, ``frac_error_{a,b}``,
         ``control`` (un sustituto como dato: debe rondar 5 %), ``p_negative_if``,
-        ``p_negative_if_rice`` y ``alpha_height``.
+        ``p_negative_if_rice``, ``alpha_height``, ``n_windows`` y ``usable_s``.
     """
     cfg, sfreq = task.config, task.sfreq
     rng = np.random.default_rng(task.seed)
-    window, step = int(cfg.window_s * sfreq), int(cfg.step_s * sfreq)
-    trim = int(cfg.trim_s * sfreq)
-    gauss = gaussianize(task.x)
-    fit = fit_aperiodic(task.x, sfreq, cfg.specparam)
-    nulls = {
-        "a": [ft_surrogate(gauss, rng) for _ in range(cfg.n_surrogates)],
-        "b": [
-            colored_noise(fit.amplitude, gauss.size, rng)
-            for _ in range(cfg.n_surrogates)
-        ],
-    }
+    gauss = _gaussianize_segments(task.segments)
+    fit = fit_aperiodic(list(task.segments), sfreq, cfg.specparam)
+    nulls = _null_segments(gauss, fit, sfreq, cfg.n_surrogates, rng)
     rows = []
     for band_name, band in cfg.bands.items():
-        filtered = bandpass(gauss, band, sfreq, cfg.filter_order)
-        series = canonicity_series(filtered, sfreq, trim)
-        real = window_statistics(series, window, step)
+        real, inst_freq = _band_windows(gauss, band, sfreq, cfg)
         row: dict[str, float | str] = {
             "band": band_name,
             "alpha_height": fit.alpha_height,
-            "p_negative_if": float(np.mean(series["if_hz"] < 0)),
-            "p_negative_if_rice": rice_negative_if_probability(filtered, sfreq),
+            "p_negative_if": float(np.mean(inst_freq < 0)),
+            "p_negative_if_rice": _rice_over_segments(
+                gauss, band, sfreq, cfg.filter_order
+            ),
+            "n_windows": real.shape[0],
+            "usable_s": sum(s.size for s in gauss) / sfreq,
         }
-        for tag, surrogates in nulls.items():
-            windows = [
-                window_statistics(
-                    canonicity_series(
-                        bandpass(s, band, sfreq, cfg.filter_order), sfreq, trim
-                    ),
-                    window,
-                    step,
-                )
-                for s in surrogates
-            ]
+        for tag, realizations in nulls.items():
+            windows = [_band_windows(r, band, sfreq, cfg)[0] for r in realizations]
             row[f"frac_ratio_{tag}"], row[f"frac_error_{tag}"] = _exceedance(
                 real, windows
             )
@@ -513,6 +645,9 @@ def _standardize_channel_names(raw: mne.io.BaseRaw) -> None:
 def load_recording(bids_path: Any) -> mne.io.BaseRaw:
     """Lee un registro BIDS, estandariza nombres y aplica referencia promedio.
 
+    El *notch* respeta los cortes: ``skip_by_annotation`` filtra cada tramo
+    contiguo por separado.
+
     Parameters
     ----------
     bids_path : mne_bids.BIDSPath
@@ -529,9 +664,38 @@ def load_recording(bids_path: Any) -> mne.io.BaseRaw:
     _standardize_channel_names(raw)
     raw.set_montage(MONTAGE, on_missing="warn")
     raw.set_eeg_reference("average", verbose="error")
-    if raw.info["line_freq"]:
-        raw.notch_filter(raw.info["line_freq"], verbose="error")
+    line_freq = raw.info["line_freq"]
+    if line_freq and line_freq < raw.info["sfreq"] / 2:
+        raw.notch_filter(line_freq, skip_by_annotation=CUT_PREFIXES, verbose="error")
     return raw
+
+
+def _min_segment_samples(config: CanonicityConfig, sfreq: float) -> int:
+    """Muestras mínimas para una ventana completa y para la PSD de Welch."""
+    return int(max(config.window_s + 2 * config.trim_s, WELCH_WINDOW_S) * sfreq)
+
+
+def recording_segments(raw: mne.io.BaseRaw, config: CanonicityConfig) -> list[slice]:
+    """Segmentos útiles de un registro, con error explícito si no queda ninguno.
+
+    Parameters
+    ----------
+    raw : mne.io.BaseRaw
+        Registro preprocesado.
+    config : CanonicityConfig
+        Parámetros de la corrida.
+
+    Returns
+    -------
+    list of slice
+        Segmentos contiguos de longitud suficiente.
+    """
+    segments = contiguous_segments(raw, _min_segment_samples(config, raw.info["sfreq"]))
+    if not segments:
+        raise ValueError(
+            "El registro no tiene segmentos contiguos suficientemente largos"
+        )
+    return segments
 
 
 def analyze_recording(
@@ -551,34 +715,84 @@ def analyze_recording(
     Returns
     -------
     pandas.DataFrame
-        Una fila por canal y banda.
+        Una fila por canal y banda, con ``n_segments``.
     """
     data, sfreq = raw.get_data(), raw.info["sfreq"]
+    segments = recording_segments(raw, config)
     tasks = [
-        ChannelTask(x, sfreq, child, config)
+        ChannelTask(tuple(x[s] for s in segments), sfreq, child, config)
         for x, child in zip(data, seed.spawn(len(data)), strict=True)
     ]
     with ProcessPoolExecutor(max_workers=config.n_jobs) as pool:
         results = list(pool.map(analyze_channel, tasks))
     frames = [
-        pd.DataFrame(rows).assign(channel=name)
+        pd.DataFrame(rows).assign(channel=name, n_segments=len(segments))
         for name, rows in zip(raw.ch_names, results, strict=True)
     ]
     return pd.concat(frames, ignore_index=True)
 
 
+@dataclass(frozen=True)
+class MapTask:
+    """Un valor de ``f0`` del mapa, con todo lo que necesita su proceso.
+
+    Attributes
+    ----------
+    f0 : float
+        Corte inferior en Hz.
+    gauss : list of ndarray
+        Segmentos gaussianizados del canal.
+    nulls : list of list of ndarray
+        Realizaciones del nulo B, segmento por segmento.
+    sfreq : float
+        Frecuencia de muestreo en Hz.
+    config : CanonicityConfig
+        Parámetros de la corrida.
+    """
+
+    f0: float
+    gauss: list[FloatArray]
+    nulls: list[list[FloatArray]]
+    sfreq: float
+    config: CanonicityConfig
+
+
+def _map_row(task: MapTask) -> list[dict[str, float]]:
+    """Una fila del mapa: todos los anchos de banda para un ``f0``."""
+    grid = task.config.canonicity_map["bandwidth"]
+    rows = []
+    for width in np.arange(grid[0], grid[1] + 1e-9, grid[2]):
+        band = (task.f0, task.f0 + float(width))
+        if band[1] >= NYQUIST_MARGIN * task.sfreq:
+            continue
+        real = _band_windows(task.gauss, band, task.sfreq, task.config)[0]
+        null = [_band_windows(r, band, task.sfreq, task.config)[0] for r in task.nulls]
+        rows.append(
+            {
+                "f0": task.f0,
+                "bandwidth": float(width),
+                "frac_ratio_b": _exceedance(real, null)[0],
+            }
+        )
+    return rows
+
+
 def canonicity_map(
-    x: FloatArray, sfreq: float, config: CanonicityConfig, rng: np.random.Generator
+    segments: list[FloatArray],
+    sfreq: float,
+    config: CanonicityConfig,
+    rng: np.random.Generator,
 ) -> pd.DataFrame:
     """Mapa de canonicidad sobre ``f0`` por ancho de banda, contra el nulo B.
 
     Versión normalizada de la Fig. 7 de Chavez et al. (2006): cada celda es la
-    fracción de ventanas que superan el percentil 95 del fondo aperiódico.
+    fracción de ventanas que superan el percentil 95 del fondo aperiódico. Las
+    filas de ``f0`` se calculan en paralelo.
 
     Parameters
     ----------
-    x : ndarray of shape (n_times,)
-        Serie de un canal.
+    segments : list of ndarray
+        Segmentos contiguos de un canal.
     sfreq : float
         Frecuencia de muestreo en Hz.
     config : CanonicityConfig
@@ -591,37 +805,16 @@ def canonicity_map(
     pandas.DataFrame
         Columnas ``f0``, ``bandwidth`` y ``frac_ratio_b``.
     """
-    grid = config.canonicity_map
-    window, step = int(config.window_s * sfreq), int(config.step_s * sfreq)
-    trim = int(config.trim_s * sfreq)
-    gauss = gaussianize(x)
-    fit = fit_aperiodic(x, sfreq, config.specparam)
-    nulls = [
-        colored_noise(fit.amplitude, gauss.size, rng)
-        for _ in range(config.n_surrogates)
+    grid = config.canonicity_map["f0"]
+    gauss = _gaussianize_segments(tuple(segments))
+    fit = fit_aperiodic(segments, sfreq, config.specparam)
+    nulls = _null_segments(gauss, fit, sfreq, config.n_surrogates, rng)["b"]
+    tasks = [
+        MapTask(float(f0), gauss, nulls, sfreq, config)
+        for f0 in np.arange(grid[0], grid[1] + 1e-9, grid[2])
     ]
-    rows = []
-    for f0 in np.arange(grid["f0"][0], grid["f0"][1] + 1e-9, grid["f0"][2]):
-        for width in np.arange(
-            grid["bandwidth"][0], grid["bandwidth"][1] + 1e-9, grid["bandwidth"][2]
-        ):
-            band = (float(f0), float(f0 + width))
-            if band[1] >= 0.45 * sfreq:
-                continue
-            stats = [
-                window_statistics(
-                    canonicity_series(
-                        bandpass(s, band, sfreq, config.filter_order), sfreq, trim
-                    ),
-                    window,
-                    step,
-                )
-                for s in [gauss, *nulls]
-            ]
-            frac = _exceedance(stats[0], stats[1:])[0]
-            rows.append(
-                {"f0": band[0], "bandwidth": float(width), "frac_ratio_b": frac}
-            )
+    with ProcessPoolExecutor(max_workers=config.n_jobs) as pool:
+        rows = [row for part in pool.map(_map_row, tasks) for row in part]
     return pd.DataFrame(rows)
 
 
@@ -639,22 +832,10 @@ def _with_run_context(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
     return frame.assign(**{f"run_{k}": v for k, v in ctx.as_dict().items()})
 
 
-def run(config: CanonicityConfig) -> tuple[Path, Path]:
-    """Corre el análisis sobre todos los registros BIDS que coinciden.
-
-    Parameters
-    ----------
-    config : CanonicityConfig
-        Parámetros de la corrida.
-
-    Returns
-    -------
-    tuple of Path
-        CSV de métricas por canal y banda, y CSV de los mapas.
-    """
+def _find_recordings(config: CanonicityConfig) -> list[Any]:
+    """Registros BIDS de la tarea y condiciones configuradas."""
     from mne_bids import find_matching_paths
 
-    set_seed(config.seed)
     paths = find_matching_paths(
         config.bids_root,
         tasks=config.task,
@@ -667,26 +848,81 @@ def run(config: CanonicityConfig) -> tuple[Path, Path]:
         raise FileNotFoundError(
             f"Sin registros task-{config.task} en {config.bids_root}"
         )
+    return sorted(paths, key=lambda p: (p.subject, p.acquisition))
+
+
+def _process_recording(
+    bids_path: Any,
+    config: CanonicityConfig,
+    seed: np.random.SeedSequence,
+    with_map: bool,
+) -> None:
+    """Analiza un registro y guarda su parte; la parte existente marca 'hecho'."""
+    parts = config.results_dir / "parts"
+    stem = f"sub-{bids_path.subject}_acq-{bids_path.acquisition}"
+    done = parts / f"{stem}_canonicity.csv"
+    if done.exists():
+        print(f"omitido (ya existe): {stem}", flush=True)
+        return
+    raw = load_recording(bids_path)
+    ids = {"subject": bids_path.subject, "acquisition": bids_path.acquisition}
+    metrics_seed, map_seed = seed.spawn(2)
+    metrics = analyze_recording(raw, config, metrics_seed).assign(**ids)
+    channel = config.canonicity_map["channel"]
+    if with_map and channel in raw.ch_names:
+        x = raw.get_data(picks=channel)[0]
+        segments = [x[s] for s in recording_segments(raw, config)]
+        rng = np.random.default_rng(map_seed)
+        grid = canonicity_map(segments, raw.info["sfreq"], config, rng).assign(**ids)
+        _with_run_context(grid, config.seed).to_csv(
+            parts / f"{stem}_canonicity_map.csv", index=False
+        )
+    # La parte de métricas se escribe al final: su existencia marca el registro hecho.
+    _with_run_context(metrics, config.seed).to_csv(done, index=False)
+    print(f"listo: {stem} ({metrics['usable_s'].iloc[0]:.0f} s útiles)", flush=True)
+
+
+def _merge_parts(config: CanonicityConfig, suffix: str) -> Path | None:
+    """Une las partes de un tipo en un CSV fechado, con sus columnas ``run_*``."""
+    files = sorted((config.results_dir / "parts").glob(f"*_{suffix}.csv"))
+    if not files:
+        return None
+    path = config.results_dir / f"{date.today().isoformat()}_{suffix}.csv"
+    frames = [pd.read_csv(f, dtype={"subject": str}) for f in files]
+    pd.concat(frames, ignore_index=True).to_csv(path, index=False)
+    return path
+
+
+def run(config: CanonicityConfig) -> tuple[Path, Path | None]:
+    """Corre el análisis sobre todos los registros BIDS; reanudable.
+
+    Cada registro se guarda en ``results_dir/parts`` en cuanto termina, con su
+    ``RunContext``. Si la corrida se interrumpe, volver a correrla omite lo hecho;
+    para empezar de cero, borra ``parts``. Al final, las partes se unen en CSV
+    fechados. El mapa ``f0`` por ancho de banda se calcula solo para los primeros
+    ``canonicity_map.max_recordings`` registros, porque es lo más costoso.
+
+    Parameters
+    ----------
+    config : CanonicityConfig
+        Parámetros de la corrida.
+
+    Returns
+    -------
+    tuple of Path
+        CSV de métricas por canal y banda, y CSV de mapas (``None`` si no hay).
+    """
+    set_seed(config.seed)
+    paths = _find_recordings(config)
+    (config.results_dir / "parts").mkdir(parents=True, exist_ok=True)
+    max_maps = int(config.canonicity_map.get("max_recordings", len(paths)))
     seeds = np.random.SeedSequence(config.seed).spawn(len(paths))
-    metrics, maps = [], []
-    for bids_path, seed in zip(paths, seeds, strict=True):
-        raw = load_recording(bids_path)
-        ids = {"subject": bids_path.subject, "acquisition": bids_path.acquisition}
-        metrics.append(analyze_recording(raw, config, seed).assign(**ids))
-        channel = config.canonicity_map["channel"]
-        if channel in raw.ch_names:
-            x = raw.get_data(picks=channel)[0]
-            rng = np.random.default_rng(seed.spawn(1)[0])
-            maps.append(canonicity_map(x, raw.info["sfreq"], config, rng).assign(**ids))
-        print(f"listo: sub-{ids['subject']} acq-{ids['acquisition']}", flush=True)
-    config.results_dir.mkdir(parents=True, exist_ok=True)
-    stamp = date.today().isoformat()
-    metrics_path = config.results_dir / f"{stamp}_canonicity.csv"
-    maps_path = config.results_dir / f"{stamp}_canonicity_map.csv"
-    _with_run_context(pd.concat(metrics), config.seed).to_csv(metrics_path, index=False)
-    if maps:
-        _with_run_context(pd.concat(maps), config.seed).to_csv(maps_path, index=False)
-    return metrics_path, maps_path
+    for i, (bids_path, seed) in enumerate(zip(paths, seeds, strict=True)):
+        _process_recording(bids_path, config, seed, with_map=i < max_maps)
+    metrics_path = _merge_parts(config, "canonicity")
+    if metrics_path is None:
+        raise RuntimeError("No se produjo ninguna parte de métricas")
+    return metrics_path, _merge_parts(config, "canonicity_map")
 
 
 def ingest(
@@ -1063,7 +1299,8 @@ def main(argv: list[str] | None = None) -> None:
         print(f"{len(written)} registros escritos en {config.bids_root}")
     elif args.command == "run":
         for path in run(config):
-            print(f"resultados: {path}")
+            if path is not None:
+                print(f"resultados: {path}")
     else:
         maps = sorted(config.results_dir.glob("*_canonicity_map.csv"))
         maps_path = maps[-1] if maps else config.results_dir / "sin_mapas.csv"

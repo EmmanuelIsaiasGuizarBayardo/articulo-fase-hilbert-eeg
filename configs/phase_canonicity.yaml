@@ -27,6 +27,7 @@ specparam:
 
 canonicity_map:                 # mapa f0 x ancho de banda, estilo Chavez et al. (2006), Fig. 7
   channel: Oz
+  max_recordings: 20            # el mapa es lo mas costoso; basta una muestra
   f0: [2.0, 30.0, 2.0]          # inicio, fin, paso
   bandwidth: [1.0, 12.0, 1.0]
 

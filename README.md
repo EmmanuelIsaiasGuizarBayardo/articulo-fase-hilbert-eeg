@@ -68,8 +68,11 @@ uv run python -m articulo_fase_hilbert_eeg.phase_canonicity figures
 
 `tools/download_lemon.py` baja el EEG preprocesado de LEMON fuera del proyecto,
 reanudable y solo con sujetos completos; `ingest` convierte el dataset original a BIDS-EEG en `data/raw/` una sola vez y no
-sobrescribe; `run` escribe en `results/phase_canonicity/` un CSV por canal y banda, con
-la semilla, el SHA y el estado del árbol en sus columnas `run_*`; `figures` genera los
+sobrescribe; `run` analiza cada registro por segmentos contiguos, sin cruzar las marcas
+`boundary` del preprocesamiento, y guarda una parte por registro en
+`results/phase_canonicity/parts/` en cuanto termina: si se interrumpe, volver a
+correrlo omite lo hecho. Al final une las partes en CSV fechados, con la semilla, el
+SHA y el estado del árbol en sus columnas `run_*`; `figures` genera los
 PDF con `figuras-cientificas` y su revisión de daltonismo.
 
 ## Importar desde libretas

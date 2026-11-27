@@ -1,6 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
 
+import mne
 import numpy as np
 import pytest
 
@@ -44,7 +45,7 @@ def test_rice_prediction_matches_filtered_noise():
 def test_noise_channel_sits_at_chance_against_its_own_null(config):
     # Calibración: sin estructura no lineal, el dato es un sustituto más.
     x = np.random.default_rng(3).standard_normal(int(SFREQ * 120))
-    task = pc.ChannelTask(x, SFREQ, np.random.SeedSequence(4), config)
+    task = pc.ChannelTask((x,), SFREQ, np.random.SeedSequence(4), config)
     rows = pc.analyze_channel(task)
     for row in rows:
         assert row["frac_ratio_a"] < 0.25
@@ -65,7 +66,7 @@ def test_oscillation_beats_aperiodic_null_only_in_its_band(config):
     rows = {
         r["band"]: r
         for r in pc.analyze_channel(
-            pc.ChannelTask(x, SFREQ, np.random.SeedSequence(6), config)
+            pc.ChannelTask((x,), SFREQ, np.random.SeedSequence(6), config)
         )
     }
     assert rows["alpha"]["frac_ratio_b"] > 0.5
@@ -86,3 +87,41 @@ def test_window_statistics_rejects_short_series():
     series = {"ratio": np.ones(10), "error": np.zeros(10)}
     with pytest.raises(ValueError, match="ventana"):
         pc.window_statistics(series, window=20, step=5)
+
+
+def _raw_with_annotations(n_seconds, annotations):
+    data = np.random.default_rng(7).standard_normal((1, int(SFREQ * n_seconds)))
+    raw = mne.io.RawArray(data, mne.create_info(["Oz"], SFREQ, "eeg"), verbose="error")
+    onsets, durations, descriptions = zip(*annotations, strict=True)
+    raw.set_annotations(mne.Annotations(onsets, durations, descriptions))
+    return raw
+
+
+def test_contiguous_segments_split_at_boundaries_and_skip_bad_spans():
+    raw = _raw_with_annotations(
+        60,
+        [(20.0, 0.0, "boundary"), (40.0, 5.0, "BAD_muscle"), (58.0, 0.0, "boundary")],
+    )
+    segments = pc.contiguous_segments(raw, min_samples=int(4 * SFREQ))
+    spans = [(s.start / SFREQ, s.stop / SFREQ) for s in segments]
+    # el tramo final de 2 s es más corto que el mínimo y se descarta
+    assert spans == [(0.0, 20.0), (20.0, 40.0), (45.0, 58.0)]
+
+
+def test_task_markers_do_not_cut_the_signal():
+    raw = _raw_with_annotations(30, [(10.0, 0.0, "4"), (20.0, 0.0, "32766")])
+    assert len(pc.contiguous_segments(raw, min_samples=int(4 * SFREQ))) == 1
+
+
+def test_step_at_a_boundary_does_not_leak_into_metrics(config):
+    # Un salto de 50 DE pegado en un corte: si el filtro lo cruzara, el cociente
+    # de banda angosta caería alrededor del salto en las ventanas reales.
+    rng = np.random.default_rng(8)
+    left = rng.standard_normal(int(SFREQ * 60))
+    right = rng.standard_normal(int(SFREQ * 60)) + 50.0
+    split = pc.analyze_channel(
+        pc.ChannelTask((left, right), SFREQ, np.random.SeedSequence(9), config)
+    )
+    for row in split:
+        assert row["frac_ratio_a"] < 0.25
+        assert row["n_windows"] == 2 * (60 - 2 - 2 + 1)
