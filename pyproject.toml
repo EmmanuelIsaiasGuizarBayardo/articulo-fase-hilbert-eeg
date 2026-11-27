@@ -15,6 +15,11 @@ dependencies = [
     "pandas",
     "pyyaml",
     "ipykernel",
+    "mne-bids",
+    # Unica excepcion a "sin pines": specparam 2 aun es prerelease, y uv no elige
+    # prereleases sin un piso explicito. Se quita al salir la 2.0.0 estable.
+    "specparam>=2.0.0rc7",
+    "figuras-cientificas",
 ]
 
 [project.scripts]
@@ -65,3 +70,6 @@ max-complexity = 10
 
 [tool.pytest.ini_options]
 testpaths = ["tests", ".standard/tests"]
+
+[tool.uv.sources]
+figuras-cientificas = { git = "https://github.com/EmmanuelIsaiasGuizarBayardo/figuras-cientificas" }

@@ -4,15 +4,24 @@ Canonicidad de la fase de Hilbert del EEG filtrado, calibrada contra modelos nul
 
 ## Qué problema resuelve
 
-[COMPLETAR: qué problema resuelve este proyecto, para quién, y cómo se sabe que
-funciona. Este README empieza por aquí para que quien llegue entienda primero el
-porqué.]
+Casi toda medida de sincronía de fase en EEG (PLV, PAC, reinicio de fase) filtra en
+una banda clásica y toma el ángulo de la señal analítica como fase. Ese ángulo solo es
+interpretable si el par amplitud-fase es canónico (Chavez et al., 2006), y nadie lo
+verifica contra un modelo nulo. Este proyecto mide, por banda y por estado, en qué
+fracción del tiempo la fase de Hilbert del EEG cumple el criterio de banda angosta
+mejor que dos nulos: ruido con el mismo espectro y ruido con solo el fondo aperiódico.
+
+Se sabe que funciona porque un sustituto tratado como dato cae en el 5 % esperado
+(columna `control`), y porque la probabilidad de frecuencia instantánea negativa
+coincide con la forma cerrada de Rice (1948); ambas cosas se prueban en
+`tests/test_phase_canonicity.py`.
 
 ## Dónde está cada cosa
 
 | Carpeta | Qué contiene | ¿Es tuya? |
 |---|---|---|
-| `src/articulo_fase_hilbert_eeg/` | El código, como paquete instalable | Sí |
+| `src/articulo_fase_hilbert_eeg/` | El código, como paquete instalable; el análisis completo vive en `phase_canonicity.py` | Sí |
+| `configs/` | Parámetros de cada corrida (`phase_canonicity.yaml`) | Sí |
 | `tests/` | Tus pruebas | Sí |
 | `tools/` | Tus scripts de apoyo | Sí |
 | `docs/` | Tu documentación | Sí |
@@ -45,6 +54,21 @@ python -m venv .venv
 pip install -r requirements.txt
 pip install -e . --no-deps
 ```
+
+## Uso
+
+Los parámetros están en `configs/phase_canonicity.yaml`. Desde la raíz del proyecto:
+
+```
+uv run python -m articulo_fase_hilbert_eeg.phase_canonicity ingest --source-dir RUTA --pattern "sub-*_{ACQ}.set" --acq eo=EO ec=EC --line-freq 50
+uv run python -m articulo_fase_hilbert_eeg.phase_canonicity run
+uv run python -m articulo_fase_hilbert_eeg.phase_canonicity figures
+```
+
+`ingest` convierte el dataset original a BIDS-EEG en `data/raw/` una sola vez y no
+sobrescribe; `run` escribe en `results/phase_canonicity/` un CSV por canal y banda, con
+la semilla, el SHA y el estado del árbol en sus columnas `run_*`; `figures` genera los
+PDF con `figuras-cientificas` y su revisión de daltonismo.
 
 ## Importar desde libretas
 

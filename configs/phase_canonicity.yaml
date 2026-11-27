@@ -1,0 +1,34 @@
+# Parametros de canonicidad de la fase de Hilbert. Todo lo que cambia entre
+# corridas vive aqui; el codigo no tiene numeros magicos de analisis.
+seed: 42
+bids_root: data/raw
+results_dir: results/phase_canonicity
+task: rest
+acquisitions: [eo, ec]          # entidad acq de BIDS: ojos abiertos y cerrados
+
+bands:                          # Hz, [bajo, alto)
+  delta: [1.0, 4.0]
+  theta: [4.0, 8.0]
+  alpha: [8.0, 13.0]
+  beta: [13.0, 30.0]
+
+filter_order: 4                 # Butterworth, aplicado con filtfilt
+window_s: 2.0                   # ventana del estadistico por ventana
+step_s: 1.0
+trim_s: 1.0                     # transitorio descartado en cada borde
+n_surrogates: 19                # por canal y nulo; el umbral usa todas sus ventanas
+n_jobs: 4                       # procesos en paralelo (canales)
+
+specparam:
+  freq_range: [1.0, 40.0]
+  peak_width_limits: [1.0, 8.0]
+  max_n_peaks: 6
+  alpha_range: [7.0, 14.0]      # donde se busca el pico alfa
+
+canonicity_map:                 # mapa f0 x ancho de banda, estilo Chavez et al. (2006), Fig. 7
+  channel: Oz
+  f0: [2.0, 30.0, 2.0]          # inicio, fin, paso
+  bandwidth: [1.0, 12.0, 1.0]
+
+figures:
+  style: publication            # o presentation
