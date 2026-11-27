@@ -12,9 +12,17 @@ con ellos. La narrativa describe aportaciones, no cargos.
 
 ### Emmanuel Isaías Guízar Bayardo
 
-*[COMPLETAR: roles CRediT, por ejemplo Conceptualization · Software · Writing – original draft]*
+*Methodology · Software · Formal analysis · Visualization · Writing – original draft*
 
-[COMPLETAR: qué hizo, en una o dos frases.]
+Diseñó la calibración de los criterios de canonicidad contra dos modelos nulos,
+escribió el pipeline y sus pruebas, analizó los datos y redactó el primer borrador.
+
+### Markus F. Müller
+
+*Conceptualization*
+
+Planteó la pregunta de si la fase de Hilbert del EEG está bien definida en las
+bandas clásicas y propuso estudiarla con los criterios de Chavez et al. (2006).
 
 <!-- Por cada persona más: una sección "### Nombres Apellidos", sus roles en
      cursiva y su narrativa. Si además es autora, va en CITATION.cff con el mismo
