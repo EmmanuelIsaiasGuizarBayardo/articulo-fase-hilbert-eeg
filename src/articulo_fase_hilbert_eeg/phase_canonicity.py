@@ -58,10 +58,11 @@ from articulo_fase_hilbert_eeg.reproducibility import get_run_context, set_seed
 CHANCE = 0.05  # fracción esperada de ventanas sobre el percentil 95 de un nulo
 NULL_PERCENTILE = 95.0
 EPS = 1e-12  # evita dividir entre cero cuando A'/A se anula
-MONTAGE = "standard_1005"
+MONTAGE = "colin27_1005"  # antes "standard_1005", obsoleto desde MNE 1.13
 MNE_HEAD_RADIUS_M = 0.095  # radio de esfera por omisión de MNE
 SPHERE_FIT = 0.97  # deja el anillo inferior justo dentro del contorno
 CUT_PREFIXES = ("boundary", "bad", "edge")  # anotaciones que interrumpen la señal
+BOUNDARY_TAG = "boundary"  # corte puntual de EEGLAB o de concatenate_raws
 WELCH_WINDOW_S = 4.0  # ventana de Welch para la PSD del ajuste aperiódico
 NYQUIST_MARGIN = 0.45  # corte alto máximo del mapa, como fracción de sfreq
 DEFAULT_CONFIG = Path("configs") / "phase_canonicity.yaml"
@@ -470,13 +471,45 @@ def _exceedance(
 # ── Segmentos contiguos ──────────────────────────────────────────────────────
 
 
+def _is_boundary(description: str) -> bool:
+    """True para las marcas de corte de EEGLAB y de ``mne.concatenate_raws``."""
+    return BOUNDARY_TAG in description.lower()
+
+
+def zero_boundary_durations(raw: mne.io.BaseRaw) -> None:
+    """Pone en cero la duración de los cortes, para que MNE los trate como puntos.
+
+    Sin esto, ``skip_by_annotation`` de los filtros de MNE dejaría sin filtrar los
+    tramos que la duración del ``boundary`` cubre por error.
+
+    Parameters
+    ----------
+    raw : mne.io.BaseRaw
+        Registro cuyas anotaciones se modifican en el lugar.
+    """
+    annots = raw.annotations
+    durations = np.where(
+        [_is_boundary(d) for d in annots.description], 0.0, annots.duration
+    )
+    raw.set_annotations(
+        mne.Annotations(
+            annots.onset,
+            durations,
+            annots.description,
+            orig_time=annots.orig_time,
+        )
+    )
+
+
 def contiguous_segments(raw: mne.io.BaseRaw, min_samples: int) -> list[slice]:
     """Tramos sin discontinuidades, delimitados por anotaciones de corte.
 
     El preprocesamiento de LEMON quita tramos con artefactos y deja marcas
     ``boundary`` donde pega los restantes; filtrar o aplicar Hilbert a través de
-    ellas mezcla señal de instantes no contiguos. Las anotaciones ``bad*`` y
-    ``edge*`` se tratan igual, como intervalos excluidos.
+    ellas mezcla señal de instantes no contiguos. En EEGLAB, la duración de un
+    ``boundary`` es la cantidad de datos **quitados**, no un tramo presente, así que
+    se trata como corte puntual. Las anotaciones ``bad*`` y ``edge*`` sí son
+    intervalos presentes que se excluyen.
 
     Parameters
     ----------
@@ -497,8 +530,10 @@ def contiguous_segments(raw: mne.io.BaseRaw, min_samples: int) -> list[slice]:
         if not annot["description"].lower().startswith(CUT_PREFIXES):
             continue
         start = int(round((annot["onset"] - raw.first_time) * sfreq))
-        stop = start + max(int(round(annot["duration"] * sfreq)), 0)
         cuts.append(min(max(start, 0), n_times))
+        if _is_boundary(annot["description"]):
+            continue  # corte puntual: su duración son datos que ya no están
+        stop = start + max(int(round(annot["duration"] * sfreq)), 0)
         excluded[max(start, 0) : min(stop, n_times)] = True
     bounds = sorted(set(cuts))
     segments = []
@@ -661,6 +696,7 @@ def load_recording(bids_path: Any) -> mne.io.BaseRaw:
     from mne_bids import read_raw_bids
 
     raw = read_raw_bids(bids_path, verbose="error").load_data().pick("eeg")
+    zero_boundary_durations(raw)
     _standardize_channel_names(raw)
     raw.set_montage(MONTAGE, on_missing="warn")
     raw.set_eeg_reference("average", verbose="error")

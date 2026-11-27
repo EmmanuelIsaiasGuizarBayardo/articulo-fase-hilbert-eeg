@@ -125,3 +125,20 @@ def test_step_at_a_boundary_does_not_leak_into_metrics(config):
     for row in split:
         assert row["frac_ratio_a"] < 0.25
         assert row["n_windows"] == 2 * (60 - 2 - 2 + 1)
+
+
+def test_boundary_duration_is_removed_data_not_an_excluded_span():
+    # EEGLAB guarda en la duración del boundary los datos quitados; no se excluyen.
+    raw = _raw_with_annotations(
+        120,
+        [(30.0, 45.0, "boundary"), (60.0, 12.0, "boundary"), (90.0, 30.0, "boundary")],
+    )
+    segments = pc.contiguous_segments(raw, min_samples=int(4 * SFREQ))
+    spans = [(s.start / SFREQ, s.stop / SFREQ) for s in segments]
+    assert spans == [(0.0, 30.0), (30.0, 60.0), (60.0, 90.0), (90.0, 120.0)]
+
+
+def test_zero_boundary_durations_keeps_bad_spans():
+    raw = _raw_with_annotations(60, [(20.0, 15.0, "boundary"), (40.0, 5.0, "BAD_x")])
+    pc.zero_boundary_durations(raw)
+    assert list(raw.annotations.duration) == [0.0, 5.0]

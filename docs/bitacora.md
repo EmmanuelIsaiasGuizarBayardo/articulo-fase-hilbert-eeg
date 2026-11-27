@@ -4,6 +4,22 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-11-27: los cortes de EEGLAB son puntuales
+
+- **Qué se hizo y con qué parámetros:** el piloto con 3 sujetos de LEMON usó solo
+  60 s de ~477 s por registro. En EEGLAB, la duración de un `boundary` es la cantidad
+  de datos quitados, no un tramo presente; el código la excluía como intervalo. Ahora
+  `boundary` es un corte puntual (también para el *notch*) y solo `bad*` y `edge*`
+  excluyen intervalos. Montaje `colin27_1005`, porque `standard_1005` es obsoleto
+  desde MNE 1.13.
+- **Datos:** sub-010002, sub-010003 y sub-010004 de LEMON, EO y EC; prueba de ida y
+  vuelta con cortes sintéticos con duración.
+- **Qué se observó:** en el piloto, `control` entre 0.046 y 0.055 (calibración
+  correcta). Sus fracciones se descartan por usar solo el 13 % de la señal. Con la
+  corrección, la prueba sintética conserva 120 de 120 s.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** corrección; invalida el piloto anterior, que debe repetirse.
+
 ## 2026-11-27: análisis por segmentos contiguos
 
 - **Qué se hizo y con qué parámetros:** el preprocesamiento de LEMON deja marcas
