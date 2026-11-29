@@ -17,7 +17,7 @@ window_s: 2.0                   # ventana del estadistico por ventana
 step_s: 1.0
 trim_s: 1.0                     # transitorio descartado en cada borde
 n_surrogates: 19                # por canal y nulo; el umbral usa todas sus ventanas
-n_jobs: 4                       # procesos en paralelo (canales)
+n_jobs: 12                       # procesos en paralelo (canales)
 
 specparam:
   freq_range: [1.0, 40.0]
