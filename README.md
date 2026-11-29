@@ -64,6 +64,7 @@ uv run python tools/download_lemon.py --out RUTA_FUERA_DEL_PROYECTO --n-subjects
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity ingest --source-dir RUTA --pattern "sub-*_{ACQ}.set" --acq eo=EO ec=EC --line-freq 50
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity run
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity figures
+uv run python -m articulo_fase_hilbert_eeg.phase_canonicity group
 ```
 
 `tools/download_lemon.py` baja el EEG preprocesado de LEMON fuera del proyecto,
@@ -73,7 +74,9 @@ sobrescribe; `run` analiza cada registro por segmentos contiguos, sin cruzar las
 `results/phase_canonicity/parts/` en cuanto termina: si se interrumpe, volver a
 correrlo omite lo hecho. Al final une las partes en CSV fechados, con la semilla, el
 SHA y el estado del árbol en sus columnas `run_*`; `figures` genera los
-PDF con `figuras-cientificas` y su revisión de daltonismo.
+PDF con `figuras-cientificas` y su revisión de daltonismo; `group` hace la estadística
+por sujeto (Wilcoxon contra el azar y entre condiciones, ρ intra-sujeto, Holm) y las
+figuras de grupo.
 
 ## Importar desde libretas
 

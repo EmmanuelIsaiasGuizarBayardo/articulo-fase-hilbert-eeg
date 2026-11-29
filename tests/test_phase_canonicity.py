@@ -3,6 +3,7 @@ from pathlib import Path
 
 import mne
 import numpy as np
+import pandas as pd
 import pytest
 
 from articulo_fase_hilbert_eeg import phase_canonicity as pc
@@ -158,3 +159,58 @@ def test_peak_height_picks_the_band_and_ignores_others():
     assert fit.peak_height((8.0, 13.0)) == 1.2
     assert fit.peak_height((13.0, 30.0)) == 0.7
     assert fit.peak_height((1.0, 4.0)) == 0.0
+
+
+def test_holm_matches_hand_computation():
+    adjusted = pc.holm(np.array([0.01, 0.04, 0.03, 0.20]))
+    np.testing.assert_allclose(adjusted, [0.04, 0.09, 0.09, 0.20])
+
+
+def test_rank_biserial_extremes_and_zeros():
+    assert pc.rank_biserial(np.array([1.0, 2.0, 3.0])) == 1.0
+    assert pc.rank_biserial(np.array([-1.0, -2.0, 0.0])) == -1.0
+    assert pc.rank_biserial(np.zeros(4)) == 0.0
+
+
+def _fake_metrics(rng, n_subjects=30, effect=0.0):
+    rows = []
+    for s in range(n_subjects):
+        for acq, shift in (("eo", 0.0), ("ec", effect)):
+            for ch in ("Oz", "O1", "O2", "Pz"):
+                peak = rng.uniform(0, 1.5)
+                rows.append(
+                    {
+                        "subject": f"{s:03d}",
+                        "acquisition": acq,
+                        "band": "alpha",
+                        "channel": ch,
+                        "frac_ratio_a": pc.CHANCE + rng.normal(0, 0.01),
+                        "frac_ratio_b": pc.CHANCE + shift + 0.1 * peak,
+                        "peak_height": peak,
+                        "fit_r2": rng.uniform(0.9, 1.0),
+                        "control": pc.CHANCE,
+                        "p_negative_if": 0.003,
+                        "p_negative_if_rice": 0.003,
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def test_subject_summary_tolerates_missing_channels():
+    metrics = _fake_metrics(np.random.default_rng(10), n_subjects=3)
+    metrics = metrics.drop(index=metrics.index[0])
+    summary = pc.subject_summary(metrics)
+    assert len(summary) == 6
+    assert sorted(summary["n_channels"].unique()) == [3, 4]
+
+
+def test_group_statistics_detect_effects_and_respect_chance():
+    stats = pc.group_statistics(_fake_metrics(np.random.default_rng(11), effect=0.1))
+    chance = stats.query("analysis == 'chance' and null == 'a'")
+    assert (chance["p_holm"] > 0.05).all()
+    beyond = stats.query("analysis == 'chance' and null == 'b'")
+    assert (beyond["p_holm"] < 0.001).all()
+    condition = stats.query("analysis == 'ec_vs_eo' and null == 'b'").iloc[0]
+    assert condition["median"] == pytest.approx(0.1, abs=0.02)
+    rho = stats.query("analysis == 'rho_peak_height'")
+    assert (rho["median"] > 0.9).all()

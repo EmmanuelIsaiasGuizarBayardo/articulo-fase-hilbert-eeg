@@ -4,6 +4,43 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-11-29: análisis de grupo de LEMON
+
+- **Qué se hizo y con qué parámetros:** `phase_canonicity group` sobre la corrida
+  completa. Unidad de inferencia: el sujeto (mediana sobre sus canales). Wilcoxon de
+  una muestra contra el 5 % de azar, Wilcoxon pareado entre ojos cerrados y abiertos,
+  y ρ de Spearman intra-sujeto entre canales; Holm por familia de pruebas.
+- **Datos:** `2026-11-29_canonicity.csv` (202 sujetos, 404 registros, 97 088 filas) y
+  `2026-11-29_canonicity_map.csv` (20 registros).
+- **Qué se observó:** contra el fondo aperiódico (nulo B), alfa con ojos cerrados
+  tiene mediana de 32 % de ventanas canónicas (10 % con ojos abiertos; diferencia
+  pareada de 16 puntos, p_holm < 10⁻²⁹) y beta 13 a 18 %; theta queda en azar. La
+  canonicidad sigue al pico espectral dentro de cada sujeto (ρ mediana 0.76 alfa EC,
+  0.56 a 0.62 beta) y no al r² del ajuste (ρ entre −0.19 y 0). Alfa es máxima en la
+  región occipitoparietal y beta en las regiones centrales de ambos hemisferios,
+  topografía del ritmo sensoriomotor. Contra el mismo espectro (nulo A), alfa y beta
+  quedan apenas sobre el azar (6.5 a 7 %). Rice se cumple en alfa y theta; difiere
+  ~20 % en beta y delta.
+- **Pendiente:** delta da 8 % contra el nulo B en el 98 % de los sujetos, pero no
+  supera al nulo A ni sigue a ningún pico. Hipótesis: el pasa-altas de 1 Hz de LEMON
+  angosta la banda delta real frente a un nulo aperiódico sin ese filtro.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** nuevo.
+
+## 2026-11-29: corrida completa de LEMON
+
+- **Qué se hizo y con qué parámetros:** `phase_canonicity run` con la configuración
+  por omisión y `n_jobs: 12`; 8 h para 404 registros. Las partes calculadas con el
+  árbol sucio (`n_jobs` editado sin commit) se borraron y se recalcularon.
+- **Datos:** 202 sujetos completos de LEMON (EEG preprocesado, 56 a 61 canales,
+  mediana de 476 s útiles por registro, 8 a 16 segmentos).
+- **Qué se observó:** `control` promedia 0.0501. Dos SHA: f93dce2 para los 4
+  registros de sub-010002 y sub-010003, y ec2ae34 para el resto; entre ellos solo
+  cambia `n_jobs`, que no altera los resultados porque cada canal tiene su
+  subsemilla.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** nuevo.
+
 ## 2026-11-27: piloto válido en LEMON y diagnóstico espectral por banda
 
 - **Qué se hizo y con qué parámetros:** `run` con la configuración por omisión sobre

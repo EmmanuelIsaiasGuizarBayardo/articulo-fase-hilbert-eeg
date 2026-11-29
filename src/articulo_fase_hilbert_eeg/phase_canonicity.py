@@ -1311,6 +1311,392 @@ def figures(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> No
         )
 
 
+# ── Análisis de grupo ────────────────────────────────────────────────────────
+
+NULLS = {"a": "frac_ratio_a", "b": "frac_ratio_b"}
+
+
+def holm(pvalues: FloatArray) -> FloatArray:
+    """Corrección de Holm-Bonferroni para una familia de pruebas.
+
+    Parameters
+    ----------
+    pvalues : ndarray
+        Valores p sin corregir.
+
+    Returns
+    -------
+    ndarray
+        Valores p ajustados, en el orden original y acotados a 1.
+    """
+    p = np.asarray(pvalues, dtype=float)
+    order = np.argsort(p)
+    m = p.size
+    adjusted = np.maximum.accumulate((m - np.arange(m)) * p[order])
+    out = np.empty(m)
+    out[order] = np.minimum(adjusted, 1.0)
+    return out
+
+
+def rank_biserial(differences: FloatArray) -> float:
+    """Tamaño de efecto de la prueba de rangos con signo de Wilcoxon.
+
+    ``r = (W+ − W−) / (W+ + W−)``, de −1 a 1; las diferencias nulas se descartan,
+    como en ``zero_method="wilcox"``.
+
+    Parameters
+    ----------
+    differences : ndarray
+        Diferencias pareadas, o valores menos la referencia.
+
+    Returns
+    -------
+    float
+        Correlación biserial de rangos.
+    """
+    from scipy.stats import rankdata as _rank
+
+    x = np.asarray(differences, dtype=float)
+    x = x[x != 0]
+    if not x.size:
+        return 0.0
+    ranks = _rank(np.abs(x))
+    positive, negative = ranks[x > 0].sum(), ranks[x < 0].sum()
+    return float((positive - negative) / (positive + negative))
+
+
+def subject_summary(metrics: pd.DataFrame) -> pd.DataFrame:
+    """Resume cada sujeto, condición y banda con la mediana sobre sus canales.
+
+    Los canales de un mismo sujeto no son independientes; la unidad de inferencia
+    es el sujeto. Tolera registros con canales faltantes.
+
+    Parameters
+    ----------
+    metrics : pandas.DataFrame
+        Métricas por canal de :func:`run`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Una fila por sujeto, condición y banda.
+    """
+    keys = ["subject", "acquisition", "band"]
+    return (
+        metrics.groupby(keys)
+        .agg(
+            frac_ratio_a=("frac_ratio_a", "median"),
+            frac_ratio_b=("frac_ratio_b", "median"),
+            peak_height=("peak_height", "median"),
+            control=("control", "mean"),
+            n_channels=("channel", "nunique"),
+        )
+        .reset_index()
+    )
+
+
+def chance_tests(summary: pd.DataFrame) -> pd.DataFrame:
+    """Prueba, por condición, banda y nulo, si los sujetos superan el azar.
+
+    Wilcoxon de una muestra, unilateral, sobre ``fracción − 0.05``; Holm sobre la
+    familia completa.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Salida de :func:`subject_summary`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Mediana, cuartiles, proporción de sujetos sobre el azar, estadístico,
+        ``p``, ``p_holm`` y ``effect_size`` (biserial de rangos).
+    """
+    from scipy.stats import wilcoxon
+
+    rows = []
+    for (acq, band), group in summary.groupby(["acquisition", "band"]):
+        for null, column in NULLS.items():
+            diff = group[column].to_numpy() - CHANCE
+            test = wilcoxon(diff, alternative="greater")
+            rows.append(
+                {
+                    "analysis": "chance",
+                    "acquisition": acq,
+                    "band": band,
+                    "null": null,
+                    "n": diff.size,
+                    "median": float(np.median(group[column])),
+                    "q25": float(group[column].quantile(0.25)),
+                    "q75": float(group[column].quantile(0.75)),
+                    "above_chance": float(np.mean(diff > 0)),
+                    "statistic": float(test.statistic),
+                    "p": float(test.pvalue),
+                    "effect_size": rank_biserial(diff),
+                }
+            )
+    out = pd.DataFrame(rows)
+    return out.assign(p_holm=holm(out["p"].to_numpy()))
+
+
+def condition_tests(summary: pd.DataFrame) -> pd.DataFrame:
+    """Compara ojos cerrados contra abiertos, pareado por sujeto.
+
+    Wilcoxon bilateral sobre ``EC − EO`` por banda y nulo; Holm sobre la familia.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Salida de :func:`subject_summary`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Mediana de la diferencia, ``p``, ``p_holm`` y ``effect_size``.
+    """
+    from scipy.stats import wilcoxon
+
+    rows = []
+    for band, group in summary.groupby("band"):
+        for null, column in NULLS.items():
+            wide = group.pivot(index="subject", columns="acquisition", values=column)
+            wide = wide.dropna()
+            diff = (wide["ec"] - wide["eo"]).to_numpy()
+            test = wilcoxon(diff)
+            rows.append(
+                {
+                    "analysis": "ec_vs_eo",
+                    "band": band,
+                    "null": null,
+                    "n": diff.size,
+                    "median": float(np.median(diff)),
+                    "statistic": float(test.statistic),
+                    "p": float(test.pvalue),
+                    "effect_size": rank_biserial(diff),
+                }
+            )
+    out = pd.DataFrame(rows)
+    return out.assign(p_holm=holm(out["p"].to_numpy()))
+
+
+def _within_subject_rho(metrics: pd.DataFrame, predictor: str) -> pd.DataFrame:
+    """Spearman entre canales de ``predictor`` y ``frac_ratio_b``, por registro."""
+    from scipy.stats import spearmanr
+
+    rows = []
+    for (subject, acq, band), group in metrics.groupby(
+        ["subject", "acquisition", "band"]
+    ):
+        if group[predictor].nunique() < 3 or group["frac_ratio_b"].nunique() < 3:
+            continue
+        rho = spearmanr(group[predictor], group["frac_ratio_b"]).statistic
+        rows.append({"subject": subject, "acquisition": acq, "band": band, "rho": rho})
+    return pd.DataFrame(rows)
+
+
+def peak_relation_tests(metrics: pd.DataFrame) -> pd.DataFrame:
+    """Prueba si la canonicidad sigue al pico espectral o al ajuste del fondo.
+
+    Para cada registro, Spearman entre canales de la canonicidad contra el nulo B y
+    (a) la altura del pico en la banda o (b) el r² del ajuste aperiódico. En el
+    grupo, Wilcoxon bilateral sobre ``arctanh(ρ)``; Holm sobre la familia.
+
+    Parameters
+    ----------
+    metrics : pandas.DataFrame
+        Métricas por canal de :func:`run`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Mediana de ρ, proporción de registros con ρ > 0, ``p`` y ``p_holm``.
+    """
+    from scipy.stats import wilcoxon
+
+    rows = []
+    for predictor in ("peak_height", "fit_r2"):
+        rhos = _within_subject_rho(metrics, predictor)
+        for (acq, band), group in rhos.groupby(["acquisition", "band"]):
+            z = np.arctanh(np.clip(group["rho"].to_numpy(), -0.999, 0.999))
+            rows.append(
+                {
+                    "analysis": f"rho_{predictor}",
+                    "acquisition": acq,
+                    "band": band,
+                    "null": "b",
+                    "n": z.size,
+                    "median": float(np.median(group["rho"])),
+                    "above_chance": float(np.mean(group["rho"] > 0)),
+                    "p": float(wilcoxon(z).pvalue),
+                    "effect_size": rank_biserial(z),
+                }
+            )
+    out = pd.DataFrame(rows)
+    return out.assign(p_holm=holm(out["p"].to_numpy()))
+
+
+def rice_agreement(metrics: pd.DataFrame) -> pd.DataFrame:
+    """Compara ``P(f_inst < 0)`` observada con la predicción de Rice, por banda.
+
+    Parameters
+    ----------
+    metrics : pandas.DataFrame
+        Métricas por canal de :func:`run`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Medias observada y predicha, y su diferencia relativa.
+    """
+    rice = metrics.groupby("band")[["p_negative_if", "p_negative_if_rice"]].mean()
+    rice["relative_difference"] = (
+        rice["p_negative_if"] / rice["p_negative_if_rice"] - 1.0
+    )
+    return rice.reset_index().assign(analysis="rice")
+
+
+def group_statistics(metrics: pd.DataFrame) -> pd.DataFrame:
+    """Todas las pruebas de grupo en una tabla larga.
+
+    Parameters
+    ----------
+    metrics : pandas.DataFrame
+        Métricas por canal de :func:`run`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Filas de ``chance``, ``ec_vs_eo``, ``rho_peak_height``, ``rho_fit_r2`` y
+        ``rice``; cada familia con su propia corrección de Holm.
+    """
+    summary = subject_summary(metrics)
+    return pd.concat(
+        [
+            chance_tests(summary),
+            condition_tests(summary),
+            peak_relation_tests(metrics),
+            rice_agreement(metrics),
+        ],
+        ignore_index=True,
+    )
+
+
+def figure_group_distributions(summary: pd.DataFrame, path: Path) -> None:
+    """Distribución por sujeto de la canonicidad contra cada nulo.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Salida de :func:`subject_summary`.
+    path : Path
+        Ruta de salida, sin extensión.
+    """
+    import figuras_cientificas as fc
+    import matplotlib.pyplot as plt
+
+    bands = [b for b in ("delta", "theta", "alpha", "beta") if b in set(summary.band)]
+    acqs = _ordered_acquisitions(summary)
+    colors = fc.categorical(len(acqs))
+    fig, axes = plt.subplots(
+        1, 2, sharey=True, figsize=fc.figure_size("double_column", height_mm=70)
+    )
+    width = 0.8 / len(acqs)
+    for ax, (null, column) in zip(axes, NULLS.items(), strict=True):
+        for i, acq in enumerate(acqs):
+            data = [
+                summary.query("acquisition == @acq and band == @b")[column]
+                for b in bands
+            ]
+            pos = np.arange(len(bands)) + (i - (len(acqs) - 1) / 2) * width
+            parts = ax.boxplot(
+                data,
+                positions=pos,
+                widths=width * 0.85,
+                patch_artist=True,
+                showfliers=False,
+                medianprops={"color": "black"},
+            )
+            for box in parts["boxes"]:
+                box.set(facecolor=colors[i], alpha=0.85)
+            ax.plot([], [], "s", color=colors[i], label=ACQ_LABELS.get(acq, acq))
+        ax.axhline(CHANCE, color="0.2", linestyle=":", linewidth=0.8)
+        ax.set(xticks=range(len(bands)), xticklabels=bands)
+        ax.set_title(
+            "Nulo A: mismo espectro" if null == "a" else "Nulo B: fondo aperiódico"
+        )
+    axes[0].set_ylabel("Fracción de ventanas > nulo (mediana por sujeto)")
+    axes[0].legend(frameon=False)
+    for ax, label in zip(axes, "ab", strict=True):
+        fc.panel_label(ax, label)
+    _save(fig, path)
+
+
+def figure_group_rho(metrics: pd.DataFrame, path: Path) -> None:
+    """Distribución entre registros del ρ intra-sujeto con el pico y con el r².
+
+    Parameters
+    ----------
+    metrics : pandas.DataFrame
+        Métricas por canal de :func:`run`.
+    path : Path
+        Ruta de salida, sin extensión.
+    """
+    import figuras_cientificas as fc
+    import matplotlib.pyplot as plt
+
+    bands = ["delta", "theta", "alpha", "beta"]
+    colors = fc.categorical(2)
+    fig, ax = plt.subplots(figsize=fc.figure_size("double_column", height_mm=65))
+    for i, (predictor, label) in enumerate(
+        (("peak_height", "Altura del pico"), ("fit_r2", "r² del ajuste"))
+    ):
+        rhos = _within_subject_rho(metrics, predictor)
+        data = [rhos.loc[rhos.band == b, "rho"] for b in bands]
+        pos = np.arange(len(bands)) + (i - 0.5) * 0.38
+        parts = ax.violinplot(data, positions=pos, widths=0.34, showmedians=True)
+        for body in parts["bodies"]:
+            body.set(facecolor=colors[i], alpha=0.75)
+        ax.plot([], [], "s", color=colors[i], label=label)
+    ax.axhline(0, color="0.2", linestyle=":", linewidth=0.8)
+    ax.set(xticks=range(len(bands)), xticklabels=bands, ylim=(-1, 1))
+    ax.set_ylabel("ρ de Spearman entre canales\ncon la canonicidad (nulo B)")
+    ax.legend(frameon=False, loc="lower left")
+    _save(fig, path)
+
+
+def group(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> Path:
+    """Estadística de grupo y figuras finales a partir de los CSV de :func:`run`.
+
+    Parameters
+    ----------
+    metrics_path, maps_path : Path
+        CSV de métricas y de mapas.
+    config : CanonicityConfig
+        Usa ``figures.style``, ``results_dir`` y ``seed``.
+
+    Returns
+    -------
+    Path
+        CSV de estadísticas, con las columnas ``run_*`` del contexto.
+    """
+    import figuras_cientificas as fc
+
+    matplotlib.use("Agg")
+    fc.use_style(config.figures.get("style", "publication"))
+    metrics = pd.read_csv(metrics_path, dtype={"subject": str})
+    stats = group_statistics(metrics)
+    path = config.results_dir / f"{date.today().isoformat()}_group_stats.csv"
+    _with_run_context(stats, config.seed).to_csv(path, index=False)
+    out = config.results_dir / "figures"
+    figure_group_distributions(subject_summary(metrics), out / "group_distributions")
+    figure_group_rho(metrics, out / "group_rho")
+    figure_topographies(metrics, "alpha", out / "group_topographies_alpha")
+    figure_topographies(metrics, "beta", out / "group_topographies_beta")
+    if maps_path.exists():
+        figure_map(pd.read_csv(maps_path, dtype={"subject": str}), out / "group_map")
+    return path
+
+
 # ── Línea de comandos ────────────────────────────────────────────────────────
 
 
@@ -1343,6 +1729,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     ing.add_argument("--subject", default=None)
     sub.add_parser("run", help="Mide canonicidad en todos los registros BIDS")
     sub.add_parser("figures", help="Figuras a partir de los últimos resultados")
+    sub.add_parser("group", help="Estadística de grupo y figuras finales")
     return parser.parse_args(argv)
 
 
@@ -1375,6 +1762,10 @@ def main(argv: list[str] | None = None) -> None:
     else:
         maps = sorted(config.results_dir.glob("*_canonicity_map.csv"))
         maps_path = maps[-1] if maps else config.results_dir / "sin_mapas.csv"
+        if args.command == "group":
+            stats = group(_latest(config, "canonicity"), maps_path, config)
+            print(f"estadísticas: {stats}")
+            return
         figures(_latest(config, "canonicity"), maps_path, config)
         print(f"figuras en {config.results_dir / 'figures'}")
 
