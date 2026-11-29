@@ -214,3 +214,25 @@ def test_group_statistics_detect_effects_and_respect_chance():
     assert condition["median"] == pytest.approx(0.1, abs=0.02)
     rho = stats.query("analysis == 'rho_peak_height'")
     assert (rho["median"] > 0.9).all()
+
+
+def test_peak_free_null_removes_peaks_and_keeps_preprocessing_rolloff():
+    # PSD medida: fondo 1/f atenuado bajo 1 Hz por un pasa-altas, con pico en 10 Hz.
+    freqs = np.linspace(0, 64, 257)
+    background = 1.0 / np.maximum(freqs, 1.0)
+    rolloff = np.where(freqs < 1.0, 0.01, 1.0)
+    peak = 1 + 9 * np.exp(-0.5 * ((freqs - 10) / 1.0) ** 2)
+    common = {"offset": 0.0, "exponent": 1.0, "f_floor": 1.0, "alpha_height": 1.0}
+    fit = pc.AperiodicFit(
+        **common, psd_freqs=freqs, psd=background * rolloff * peak, null_b="peak_free"
+    )
+    grid = np.fft.rfftfreq(256, 1 / 128)
+    power = fit.amplitude(256, 128.0) ** 2
+    at = {f: power[np.argmin(np.abs(grid - f))] for f in (0.5, 10.0, 20.0)}
+    assert at[0.5] == pytest.approx(0.01 * 1.0, rel=0.05)  # conserva el pasa-altas
+    assert at[10.0] == pytest.approx(1 / 10.0, rel=0.05)  # quita el pico
+    assert at[20.0] == pytest.approx(1 / 20.0, rel=0.05)
+    legacy = pc.AperiodicFit(
+        **common, psd_freqs=freqs, psd=background * rolloff, null_b="aperiodic"
+    )
+    assert legacy.amplitude(256, 128.0)[2] ** 2 == pytest.approx(1.0, rel=0.05)

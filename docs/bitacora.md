@@ -4,6 +4,23 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-11-29: el nulo B conserva el filtrado del preprocesamiento
+
+- **Qué se hizo y con qué parámetros:** el espectro del nulo B pasa a ser, frecuencia
+  por frecuencia, el mínimo entre la PSD medida y el ajuste aperiódico
+  (`specparam.null_b: peak_free`). El ajuste quita los picos; la PSD conserva lo que
+  el preprocesamiento atenuó. La variante anterior queda como `null_b: aperiodic`, y
+  cada fila registra cuál se usó.
+- **Datos:** simulación de ruido 1/f sin oscilación, 32 canales de 240 s, con y sin
+  el pasabanda de 1 a 45 Hz de LEMON; solo banda delta, 9 sustitutos.
+- **Qué se observó:** sin filtro, delta contra el nulo B da 5.2 %. Con el pasabanda y
+  el nulo anterior, 7.0 %, el mismo exceso que en LEMON (8 %); el nulo A queda en
+  4.7 % en ambos casos. Con el nulo corregido, 5.4 %. El exceso de delta en LEMON era
+  un artefacto del nulo B, no oscilación.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** corrección; invalida las fracciones contra el nulo B de la corrida del
+  2026-11-29, que debe repetirse.
+
 ## 2026-11-29: análisis de grupo de LEMON
 
 - **Qué se hizo y con qué parámetros:** `phase_canonicity group` sobre la corrida

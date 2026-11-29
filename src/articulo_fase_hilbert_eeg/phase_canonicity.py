@@ -351,14 +351,29 @@ def rice_negative_if_probability(xf: FloatArray, sfreq: float) -> float:
 
 @dataclass(frozen=True)
 class AperiodicFit:
-    """Componente aperiódica ``P(f) = 10^offset / f^exponent`` y pico alfa.
+    """Espectro del nulo B: fondo aperiódico sin picos, con su pico alfa medido.
+
+    Con ``null_b="peak_free"`` (por omisión), el espectro del nulo es, frecuencia
+    por frecuencia, el mínimo entre la PSD medida y el ajuste aperiódico
+    ``10^offset / f^exponent``: el ajuste quita los picos y la PSD conserva lo que
+    el preprocesamiento atenuó (pasa-altas, pasa-bajas, *notch*). Con
+    ``null_b="aperiodic"``, el nulo es solo el ajuste, sin esa atenuación, lo que
+    infla la canonicidad de delta en datos con pasa-altas.
 
     Attributes
     ----------
     offset, exponent : float
         Parámetros del ajuste aperiódico en modo ``fixed``.
     f_floor : float
-        Frecuencia mínima ajustada; por debajo, la PSD se mantiene constante.
+        Frecuencia mínima ajustada; por debajo, el ajuste se mantiene constante.
+    peaks : ndarray of shape (n_peaks, 3)
+        Picos de *specparam*: frecuencia central, altura y ancho.
+    r_squared : float
+        Bondad del ajuste de *specparam*.
+    psd_freqs, psd : ndarray, optional
+        PSD medida, en las unidades que se ajustaron.
+    null_b : {"peak_free", "aperiodic"}
+        Cómo se construye el espectro del nulo B.
     alpha_height : float
         Altura del pico alfa sobre el fondo (log10 potencia); 0 si no hay pico.
     """
@@ -369,6 +384,9 @@ class AperiodicFit:
     alpha_height: float
     peaks: FloatArray = field(default_factory=lambda: np.empty((0, 3)))
     r_squared: float = float("nan")
+    psd_freqs: FloatArray | None = None
+    psd: FloatArray | None = None
+    null_b: str = "peak_free"
 
     def peak_height(self, band: tuple[float, float]) -> float:
         """Altura del pico más alto con frecuencia central dentro de ``band``.
@@ -403,8 +421,12 @@ class AperiodicFit:
         ndarray of shape (n_times // 2 + 1,)
             Amplitud espectral para :func:`colored_noise`.
         """
-        grid = np.maximum(np.fft.rfftfreq(n_times, 1.0 / sfreq), self.f_floor)
-        return np.sqrt(10.0**self.offset / grid**self.exponent)
+        freqs = np.fft.rfftfreq(n_times, 1.0 / sfreq)
+        power = 10.0**self.offset / np.maximum(freqs, self.f_floor) ** self.exponent
+        if self.null_b == "peak_free" and self.psd is not None:
+            # El mínimo quita los picos y conserva lo que el preprocesamiento atenuó.
+            power = np.minimum(power, np.interp(freqs, self.psd_freqs, self.psd))
+        return np.sqrt(power)
 
 
 def segment_psd(
@@ -475,6 +497,9 @@ def fit_aperiodic(
         alpha_height=float(in_alpha[:, 1].max()) if in_alpha.size else 0.0,
         peaks=peaks if peaks.size else np.empty((0, 3)),
         r_squared=float(model.get_metrics("gof_rsquared")),
+        psd_freqs=freqs,
+        psd=psd,
+        null_b=params.get("null_b", "peak_free"),
     )
 
 
@@ -675,6 +700,7 @@ def analyze_channel(task: ChannelTask) -> list[dict[str, float | str]]:
             "aperiodic_exponent": fit.exponent,
             "aperiodic_offset": fit.offset,
             "fit_r2": fit.r_squared,
+            "null_b": fit.null_b,
             "p_negative_if": float(np.mean(inst_freq < 0)),
             "p_negative_if_rice": _rice_over_segments(
                 gauss, band, sfreq, cfg.filter_order

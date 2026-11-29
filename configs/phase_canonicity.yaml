@@ -24,6 +24,7 @@ specparam:
   peak_width_limits: [1.0, 8.0]
   max_n_peaks: 6
   alpha_range: [7.0, 14.0]      # donde se busca el pico alfa
+  null_b: peak_free             # min(PSD medida, ajuste aperiodico); 'aperiodic' = solo el ajuste
 
 canonicity_map:                 # mapa f0 x ancho de banda, estilo Chavez et al. (2006), Fig. 7
   channel: Oz
