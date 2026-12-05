@@ -64,6 +64,7 @@ uv run python tools/download_lemon.py --out RUTA_FUERA_DEL_PROYECTO --n-subjects
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity ingest --source-dir RUTA --pattern "sub-*_{ACQ}.set" --acq eo=EO ec=EC --line-freq 50
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity run
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity figures
+uv run python -m articulo_fase_hilbert_eeg.phase_canonicity fourier
 uv run python -m articulo_fase_hilbert_eeg.phase_canonicity group
 ```
 
@@ -76,7 +77,9 @@ correrlo omite lo hecho. Al final une las partes en CSV fechados, con la semilla
 SHA y el estado del árbol en sus columnas `run_*`; `figures` genera los
 PDF con `figuras-cientificas` y su revisión de daltonismo; `group` hace la estadística
 por sujeto (Wilcoxon contra el azar y entre condiciones, ρ intra-sujeto, Holm) y las
-figuras de grupo; si `metadata.path` existe, agrega la comparación por edad.
+figuras de grupo; si `metadata.path` existe, agrega la comparación por edad, y si hay
+resultados de `fourier` (índice J de fases de Fourier, con un sustituto de control),
+las pruebas de J y su relación con la canonicidad.
 
 ## Importar desde libretas
 

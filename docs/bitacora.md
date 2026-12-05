@@ -4,6 +4,33 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-12-05: índice J de fases de Fourier
+
+- **Qué se hizo y con qué parámetros:** subcomando `fourier` con el índice J de
+  Aguilar-Hernández et al. (2024), versión univariada (`s(t)` y `s(t+τ)`, τ = 1
+  muestra), en ventanas de 30 s con paso de 15 s dentro de cada segmento contiguo, y
+  en las frecuencias de cada banda. `group` agrega J contra el 1 %, J frente a su
+  sustituto FT, ojos cerrados frente a abiertos y ρ intra-sujeto entre J y la
+  canonicidad contra el nulo A.
+- **Datos:** simulaciones; ruido 1/f^β, mapeo logístico y oscilador de Rössler.
+- **Qué se observó:**
+  1. Con fases independientes, la curva universal da 0.6 % de falsos positivos. En la
+     versión univariada, el desfase acopla las fases de `s(t)` y `s(t+τ)`, y la misma
+     curva deja pasar 1.3 a 4.3 % con ruido puro (alfa, 150 frecuencias), sin
+     depender de β. Una curva calibrada con ruido blanco desfasado lo corrige (0.5 a
+     0.8 %) y sigue siendo independiente del espectro; es la que usa `j_frac_sig`.
+  2. Con espectros muy empinados, cortar la ventana crea una discontinuidad cuya fuga
+     tiene fases ordenadas: el sustituto FT del Rössler da J = 0.75 frente a un umbral
+     de 0.94, aunque es ruido lineal. Por eso cada canal lleva un sustituto FT de
+     control cortado en las mismas ventanas.
+  3. En la versión univariada, el mapeo logístico caótico da J ≈ 0.98, como en la
+     Fig. 7a del artículo; J detecta con fuerza la dinámica regular y el Rössler
+     (0.28 frente a 0.75 de su sustituto).
+  4. Con ruido tipo LEMON (1/f^1.4, pasabanda de 1 a 45 Hz, 8 bloques de 60 s), la
+     curva univariada da a lo más 1.2 % y el sustituto ~1 %; la universal, hasta 3.8 %.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** nuevo; métodos para discutir con el Dr. Müller.
+
 ## 2026-12-05: edad en LEMON
 
 - **Qué se hizo y con qué parámetros:** `phase_canonicity group` con

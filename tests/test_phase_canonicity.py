@@ -271,3 +271,70 @@ def test_age_statistics_detect_group_difference(tmp_path):
     beyond = stats.query("analysis == 'age_beyond_peak'")
     assert beyond["statistic"].to_numpy() == pytest.approx(0.05, abs=0.01)
     assert set(stats["subset"].dropna()) == {"all", "no_drugs"}
+
+
+def test_j_index_is_zero_for_constant_deviation_angle():
+    theta = 0.3
+    steps = 0.1 * np.exp(1j * theta * np.arange(50))
+    walk = np.concatenate([[0], np.cumsum(steps)])
+    assert pc.j_index(walk.real, walk.imag) == pytest.approx(0.0, abs=1e-10)
+
+
+@pytest.fixture(scope="module")
+def j_config(config):
+    fourier = {
+        "window_s": 10.0,
+        "step_s": 5.0,
+        "lag_samples": 1,
+        "n_walks": 100,
+        "n_repeats": 60,
+    }
+    return replace(config, fourier=fourier, bands={"alpha": (8.0, 13.0)})
+
+
+@pytest.fixture(scope="module")
+def j_thresholds(j_config):
+    length = int(j_config.fourier["window_s"] * SFREQ)
+    return pc.j_thresholds(
+        length, SFREQ, j_config.bands, j_config.fourier, np.random.default_rng(13)
+    )
+
+
+def test_univariate_curve_is_stricter_than_universal(j_thresholds):
+    alpha = j_thresholds["alpha"]
+    assert alpha["univariate"] < alpha["universal"]
+    assert alpha["n_bins"] == 50
+
+
+def test_j_on_noise_sits_near_one_percent(j_config, j_thresholds):
+    rng = np.random.default_rng(14)
+    fractions = [
+        pc.analyze_channel_fourier(
+            pc.FourierTask(
+                (rng.standard_normal(int(SFREQ * 120)),), SFREQ, j_thresholds, j_config
+            )
+        )[0]["j_frac_sig"]
+        for _ in range(20)
+    ]
+    assert np.mean(fractions) < 0.04
+
+
+def _rossler_x(n_samples, dt):
+    from scipy.integrate import solve_ivp
+
+    def flow(_, v):
+        x, y, z = v
+        return [-y - z, x + 0.2 * y, 0.2 + z * (x - 18.0)]
+
+    t = np.arange(n_samples + 500) * dt
+    sol = solve_ivp(flow, (0, t[-1]), [1.0, 1.0, 1.0], t_eval=t, rtol=1e-8, atol=1e-10)
+    return sol.y[0][500:]
+
+
+def test_j_separates_rossler_from_its_ft_surrogate(j_config, j_thresholds):
+    # dt elegido para que el pico del Rössler caiga cerca de 10 Hz a 128 Hz.
+    x = _rossler_x(int(SFREQ * 120), dt=0.47)
+    row = pc.analyze_channel_fourier(
+        pc.FourierTask((x,), SFREQ, j_thresholds, j_config, np.random.SeedSequence(16))
+    )[0]
+    assert row["j_median"] < row["j_median_surrogate"] - 0.1

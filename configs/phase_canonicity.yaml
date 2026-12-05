@@ -38,3 +38,10 @@ figures:
 metadata:                       # opcional: edades para el analisis de grupo
   path: data/raw/META_File_IDs_Age_Gender_Education_Drug_Smoke_SKID_LEMON.csv
   old_from_age: 55              # limite inferior del intervalo del grupo mayor
+
+fourier:                        # indice J (Aguilar-Hernandez et al., 2024)
+  window_s: 30.0                # ventana de tiempo; 30 s como en el articulo
+  step_s: 15.0
+  lag_samples: 1                # tau de la version univariada
+  n_walks: 100                  # M: minimo sobre M caminatas, nivel ~1 %
+  n_repeats: 200                # repeticiones para promediar ese minimo

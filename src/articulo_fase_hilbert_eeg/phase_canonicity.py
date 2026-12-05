@@ -13,14 +13,22 @@ de ventanas el EEG cumple el criterio de banda angosta mejor que dos modelos nul
 La probabilidad de frecuencia instantánea negativa del ruido gaussiano filtrado se
 compara con su forma cerrada (Rice, 1948, ec. 5.9 con potencia de seno nula).
 
+Además calcula el índice J de fases de Fourier (Aguilar-Hernández et al., 2024)
+por banda, para probar si la estructura que supera al nulo A es determinista.
+
 Uso, desde la raíz del proyecto::
 
     uv run python -m articulo_fase_hilbert_eeg.phase_canonicity ingest ...
     uv run python -m articulo_fase_hilbert_eeg.phase_canonicity run
     uv run python -m articulo_fase_hilbert_eeg.phase_canonicity figures
+    uv run python -m articulo_fase_hilbert_eeg.phase_canonicity fourier
 
 References
 ----------
+Aguilar-Hernández, A. I., Serrano-Solis, D. M., Ríos-Herrera, W. A.,
+Zapata-Berruecos, J. F., Vilaclara, G., Martínez-Mekler, G., & Müller, M. F.
+(2024). Fourier phase index for extracting signatures of determinism and nonlinear
+features in time series. *Chaos, 34*, 013103.
 Chavez, M., Besserve, M., Adam, C., & Martinerie, J. (2006). Towards a proper
 estimation of phase synchronization from time series. *Journal of Neuroscience
 Methods, 154*, 149–160.
@@ -102,6 +110,8 @@ class CanonicityConfig:
         Estilo de ``figuras-cientificas``.
     metadata : dict
         ``path`` al CSV de edades y ``old_from_age``; opcional.
+    fourier : dict
+        Ventana, paso, desfase y tamaño de las curvas del índice J.
     """
 
     seed: int
@@ -120,6 +130,7 @@ class CanonicityConfig:
     canonicity_map: dict[str, Any] = field(default_factory=dict)
     figures: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    fourier: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, (low, high) in self.bands.items():
@@ -1340,6 +1351,308 @@ def figures(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> No
         )
 
 
+# ── Índice de fases de Fourier (J) ───────────────────────────────────────────
+
+
+def deviation_angles(phases_1: FloatArray, phases_2: FloatArray) -> FloatArray:
+    """Ángulos de desviación de la caminata de fases sobre el toro.
+
+    Cada paso es el desplazamiento más corto en el espacio de cobertura del toro
+    (diferencias envueltas a ``(−π, π]``); ``α`` es el ángulo entre pasos
+    consecutivos (Aguilar-Hernández et al., 2024, Fig. 3).
+
+    Parameters
+    ----------
+    phases_1, phases_2 : ndarray of shape (..., n_bins)
+        Fases de Fourier de las dos series, en las mismas frecuencias.
+
+    Returns
+    -------
+    ndarray of shape (..., n_bins - 2)
+        Ángulos de desviación en ``(−π, π]``.
+    """
+    steps = np.stack(
+        [np.angle(np.exp(1j * np.diff(p, axis=-1))) for p in (phases_1, phases_2)],
+        axis=-1,
+    )
+    before, after = steps[..., :-1, :], steps[..., 1:, :]
+    cross = before[..., 0] * after[..., 1] - before[..., 1] * after[..., 0]
+    return np.arctan2(cross, np.sum(before * after, axis=-1))
+
+
+def j_index(phases_1: FloatArray, phases_2: FloatArray) -> FloatArray:
+    """Índice ``J = 1 − |⟨e^{iα}⟩|`` de Aguilar-Hernández et al. (2024), ec. 1.
+
+    Parameters
+    ----------
+    phases_1, phases_2 : ndarray of shape (..., n_bins)
+        Fases de Fourier de las dos series.
+
+    Returns
+    -------
+    ndarray of shape (...)
+        ``J`` en ``[0, 1]``: 0 para un ángulo de desviación constante, cercano a
+        1 para una caminata aleatoria.
+    """
+    alpha = deviation_angles(phases_1, phases_2)
+    return 1.0 - np.abs(np.mean(np.exp(1j * alpha), axis=-1))
+
+
+def lagged_phases(
+    windows: FloatArray, lag: int, length: int, bins: FloatArray
+) -> tuple[FloatArray, FloatArray]:
+    """Fases de Fourier de ``s(t)`` y ``s(t + τ)`` en las frecuencias elegidas.
+
+    Parameters
+    ----------
+    windows : ndarray of shape (..., length + lag)
+        Ventanas de la serie.
+    lag : int
+        Desfase ``τ`` en muestras.
+    length : int
+        Longitud de cada serie desfasada.
+    bins : ndarray of bool
+        Máscara de frecuencias de ``np.fft.rfftfreq(length)``.
+
+    Returns
+    -------
+    tuple of ndarray
+        Fases de ``s(t)`` y de ``s(t + τ)``.
+    """
+    first = np.angle(np.fft.rfft(windows[..., :length], axis=-1))[..., bins]
+    second = np.angle(np.fft.rfft(windows[..., lag : lag + length], axis=-1))
+    return first, second[..., bins]
+
+
+def j_thresholds(
+    length: int,
+    sfreq: float,
+    bands: dict[str, tuple[float, float]],
+    params: dict[str, Any],
+    rng: np.random.Generator,
+) -> dict[str, dict[str, float]]:
+    """Curvas de significancia de J por banda: universal y univariada.
+
+    La **universal** (Aguilar-Hernández et al., 2024) promedia el mínimo de ``M``
+    caminatas con fases independientes. La **univariada** hace lo mismo con ruido
+    blanco desfasado ``τ`` muestras: en la versión univariada las fases de
+    ``s(t)`` y ``s(t+τ)`` no son independientes, y la curva universal deja pasar
+    falsos positivos. Ninguna depende del espectro, porque J ignora las
+    amplitudes; se calculan una vez por longitud, desfase y banda.
+
+    Parameters
+    ----------
+    length : int
+        Muestras por serie desfasada.
+    sfreq : float
+        Frecuencia de muestreo en Hz.
+    bands : dict of str to tuple of float
+        Bandas en Hz.
+    params : dict
+        ``lag_samples``, ``n_walks`` (``M``) y ``n_repeats``.
+    rng : numpy.random.Generator
+        Generador aleatorio.
+
+    Returns
+    -------
+    dict
+        Por banda, ``universal`` y ``univariate`` (umbrales al ~1 %) y ``n_bins``.
+    """
+    lag, walks, repeats = (
+        int(params[k]) for k in ("lag_samples", "n_walks", "n_repeats")
+    )
+    freqs = np.fft.rfftfreq(length, 1.0 / sfreq)
+    masks = {n: (freqs >= lo) & (freqs < hi) for n, (lo, hi) in bands.items()}
+    minima: dict[str, list[tuple[float, float]]] = {n: [] for n in bands}
+    for _ in range(repeats):  # una repetición a la vez: acota la memoria
+        noise = rng.standard_normal((walks, length + lag))
+        first = np.angle(np.fft.rfft(noise[:, :length], axis=-1))
+        second = np.angle(np.fft.rfft(noise[:, lag : lag + length], axis=-1))
+        for name, bins in masks.items():
+            uniform = rng.uniform(0, 2 * np.pi, (walks, int(bins.sum()), 2))
+            minima[name].append(
+                (
+                    float(j_index(uniform[..., 0], uniform[..., 1]).min()),
+                    float(j_index(first[:, bins], second[:, bins]).min()),
+                )
+            )
+    return {
+        name: {
+            "universal": float(np.mean([u for u, _ in values])),
+            "univariate": float(np.mean([v for _, v in values])),
+            "n_bins": int(masks[name].sum()),
+        }
+        for name, values in minima.items()
+    }
+
+
+@dataclass(frozen=True)
+class FourierTask:
+    """Un canal para el cálculo de J.
+
+    Attributes
+    ----------
+    segments : tuple of ndarray
+        Segmentos contiguos del canal.
+    sfreq : float
+        Frecuencia de muestreo en Hz.
+    thresholds : dict
+        Salida de :func:`j_thresholds`.
+    config : CanonicityConfig
+        Parámetros de la corrida.
+    seed : numpy.random.SeedSequence
+        Subsemilla del canal para el sustituto de control.
+    """
+
+    segments: tuple[FloatArray, ...]
+    sfreq: float
+    thresholds: dict[str, dict[str, float]]
+    config: CanonicityConfig
+    seed: np.random.SeedSequence = field(default_factory=np.random.SeedSequence)
+
+
+def _j_windows(
+    segments: tuple[FloatArray, ...], task: FourierTask, length: int, lag: int
+) -> FloatArray:
+    """Ventanas de ``length + lag`` muestras dentro de cada segmento contiguo."""
+    step = int(task.config.fourier["step_s"] * task.sfreq)
+    windows = [
+        segment[start : start + length + lag]
+        for segment in segments
+        for start in range(0, segment.size - length - lag + 1, step)
+    ]
+    if not windows:
+        raise ValueError("Ningún segmento alcanza la ventana de J")
+    return np.stack(windows)
+
+
+def analyze_channel_fourier(task: FourierTask) -> list[dict[str, float | str]]:
+    """J por ventana y banda para un canal, con un sustituto FT de control.
+
+    El sustituto conserva el espectro de cada segmento y aleatoriza sus fases de
+    Fourier, y se corta en las mismas ventanas. Si su J también resulta
+    significativa, el resultado del canal no viene de las fases sino del espectro
+    o de la fuga por los bordes de la ventana, que domina con espectros muy
+    empinados.
+
+    Parameters
+    ----------
+    task : FourierTask
+        Segmentos, frecuencia de muestreo, umbrales, configuración y semilla.
+
+    Returns
+    -------
+    list of dict
+        Una fila por banda: ``j_median``, ``j_frac_sig`` (curva univariada),
+        ``j_frac_sig_universal``, ``j_median_surrogate``, ``j_frac_sig_surrogate`` y
+        ``j_n_windows``.
+    """
+    params = task.config.fourier
+    length, lag = int(params["window_s"] * task.sfreq), int(params["lag_samples"])
+    rng = np.random.default_rng(task.seed)
+    surrogates = tuple(ft_surrogate(seg - seg.mean(), rng) for seg in task.segments)
+    windows = {
+        "": _j_windows(task.segments, task, length, lag),
+        "_surrogate": _j_windows(surrogates, task, length, lag),
+    }
+    freqs = np.fft.rfftfreq(length, 1.0 / task.sfreq)
+    rows = []
+    for name, (low, high) in task.config.bands.items():
+        bins = (freqs >= low) & (freqs < high)
+        thresholds = task.thresholds[name]
+        row: dict[str, float | str] = {"band": name}
+        for suffix, data in windows.items():
+            values = j_index(*lagged_phases(data, lag, length, bins))
+            row[f"j_median{suffix}"] = float(np.median(values))
+            row[f"j_frac_sig{suffix}"] = float(
+                np.mean(values < thresholds["univariate"])
+            )
+            if not suffix:
+                row["j_frac_sig_universal"] = float(
+                    np.mean(values < thresholds["universal"])
+                )
+                row["j_n_windows"] = int(values.size)
+        rows.append(row)
+    return rows
+
+
+def analyze_recording_fourier(
+    raw: mne.io.BaseRaw, config: CanonicityConfig, thresholds: dict[str, Any]
+) -> pd.DataFrame:
+    """J para todos los canales de un registro, en paralelo.
+
+    Parameters
+    ----------
+    raw : mne.io.BaseRaw
+        Registro preprocesado.
+    config : CanonicityConfig
+        Parámetros de la corrida.
+    thresholds : dict
+        Salida de :func:`j_thresholds` para la frecuencia de muestreo del registro.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Una fila por canal y banda.
+    """
+    data, sfreq = raw.get_data(), raw.info["sfreq"]
+    segments = recording_segments(raw, config)
+    seeds = np.random.SeedSequence(config.seed).spawn(len(data))
+    tasks = [
+        FourierTask(tuple(x[s] for s in segments), sfreq, thresholds, config, seed)
+        for x, seed in zip(data, seeds, strict=True)
+    ]
+    with ProcessPoolExecutor(max_workers=config.n_jobs) as pool:
+        results = list(pool.map(analyze_channel_fourier, tasks))
+    frames = [
+        pd.DataFrame(rows).assign(channel=name)
+        for name, rows in zip(raw.ch_names, results, strict=True)
+    ]
+    return pd.concat(frames, ignore_index=True)
+
+
+def fourier(config: CanonicityConfig) -> Path:
+    """Calcula J en todos los registros BIDS; reanudable, como :func:`run`.
+
+    Parameters
+    ----------
+    config : CanonicityConfig
+        Parámetros de la corrida; usa ``fourier``.
+
+    Returns
+    -------
+    Path
+        CSV fechado de J por canal y banda, con las columnas ``run_*``.
+    """
+    set_seed(config.seed)
+    parts = config.results_dir / "parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    cache: dict[float, dict[str, Any]] = {}
+    rng = np.random.default_rng(np.random.SeedSequence(config.seed).spawn(2)[1])
+    for bids_path in _find_recordings(config):
+        stem = f"sub-{bids_path.subject}_acq-{bids_path.acquisition}"
+        done = parts / f"{stem}_fourier.csv"
+        if done.exists():
+            print(f"omitido (ya existe): {stem}", flush=True)
+            continue
+        raw = load_recording(bids_path)
+        sfreq = raw.info["sfreq"]
+        if sfreq not in cache:
+            length = int(config.fourier["window_s"] * sfreq)
+            cache[sfreq] = j_thresholds(
+                length, sfreq, config.bands, config.fourier, rng
+            )
+        frame = analyze_recording_fourier(raw, config, cache[sfreq]).assign(
+            subject=bids_path.subject, acquisition=bids_path.acquisition
+        )
+        _with_run_context(frame, config.seed).to_csv(done, index=False)
+        print(f"listo: {stem}", flush=True)
+    path = _merge_parts(config, "fourier")
+    if path is None:
+        raise RuntimeError("No se produjo ninguna parte de J")
+    return path
+
+
 # ── Análisis de grupo ────────────────────────────────────────────────────────
 
 NULLS = {"a": "frac_ratio_a", "b": "frac_ratio_b"}
@@ -1931,6 +2244,172 @@ def figure_age(summary: pd.DataFrame, metadata: pd.DataFrame, path: Path) -> Non
     _save(fig, path)
 
 
+J_CHANCE = 0.01  # nivel de la curva de significancia de J (mínimo de M = 100)
+
+
+def fourier_tests(fourier_metrics: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
+    """Pruebas de grupo del índice J y su relación con la canonicidad.
+
+    - ``j_chance``: Wilcoxon unilateral de la fracción de ventanas significativas
+      por sujeto contra el 1 %.
+    - ``j_vs_surrogate``: Wilcoxon pareado unilateral, datos frente al sustituto FT
+      de control; ``median`` reporta la fracción significativa del sustituto.
+    - ``j_ec_vs_eo``: Wilcoxon pareado entre condiciones.
+    - ``rho_j_frac_ratio_a``: ρ de Spearman intra-sujeto entre canales de la
+      mediana de J y la canonicidad contra el nulo A; negativa si la estructura
+      que supera al espectro es determinista.
+
+    Parameters
+    ----------
+    fourier_metrics : pandas.DataFrame
+        Salida de :func:`fourier`.
+    metrics : pandas.DataFrame
+        Métricas de :func:`run`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Las tres familias, cada una con su corrección de Holm.
+    """
+    from scipy.stats import wilcoxon
+
+    keys = ["subject", "acquisition", "band"]
+    per_subject = fourier_metrics.groupby(keys)["j_frac_sig"].median().reset_index()
+    rows = []
+    for (acq, band), group in per_subject.groupby(["acquisition", "band"]):
+        diff = group["j_frac_sig"].to_numpy() - J_CHANCE
+        rows.append(
+            {
+                "analysis": "j_chance",
+                "acquisition": acq,
+                "band": band,
+                "n": diff.size,
+                "median": float(np.median(group["j_frac_sig"])),
+                "above_chance": float(np.mean(diff > 0)),
+                "p": float(wilcoxon(diff, alternative="greater").pvalue),
+                "effect_size": rank_biserial(diff),
+            }
+        )
+    paired = fourier_metrics.groupby(keys)[
+        ["j_frac_sig", "j_frac_sig_surrogate"]
+    ].median()
+    for (acq, band), group in paired.reset_index().groupby(["acquisition", "band"]):
+        diff = (group["j_frac_sig"] - group["j_frac_sig_surrogate"]).to_numpy()
+        rows.append(
+            {
+                "analysis": "j_vs_surrogate",
+                "acquisition": acq,
+                "band": band,
+                "n": diff.size,
+                "median": float(np.median(group["j_frac_sig_surrogate"])),
+                "above_chance": float(np.mean(diff > 0)),
+                "p": float(wilcoxon(diff, alternative="greater").pvalue)
+                if np.any(diff)
+                else 1.0,
+                "effect_size": rank_biserial(diff),
+            }
+        )
+    for band, group in per_subject.groupby("band"):
+        wide = group.pivot(
+            index="subject", columns="acquisition", values="j_frac_sig"
+        ).dropna()
+        diff = (wide["ec"] - wide["eo"]).to_numpy()
+        rows.append(
+            {
+                "analysis": "j_ec_vs_eo",
+                "band": band,
+                "n": diff.size,
+                "median": float(np.median(diff)),
+                "p": float(wilcoxon(diff).pvalue) if np.any(diff) else 1.0,
+                "effect_size": rank_biserial(diff),
+            }
+        )
+    out = pd.DataFrame(rows)
+    out["p_holm"] = out.groupby("analysis")["p"].transform(lambda p: holm(p.to_numpy()))
+    joined = fourier_metrics.merge(metrics, on=[*keys, "channel"])
+    return pd.concat([out, _rho_j_canonicity(joined)], ignore_index=True)
+
+
+def _rho_j_canonicity(joined: pd.DataFrame) -> pd.DataFrame:
+    """ρ intra-registro entre la mediana de J y la canonicidad contra el nulo A."""
+    from scipy.stats import spearmanr, wilcoxon
+
+    rhos = [
+        {
+            "acquisition": acq,
+            "band": band,
+            "rho": spearmanr(g["j_median"], g["frac_ratio_a"]).statistic,
+        }
+        for (_, acq, band), g in joined.groupby(["subject", "acquisition", "band"])
+        if g["j_median"].nunique() > 2 and g["frac_ratio_a"].nunique() > 2
+    ]
+    rows = []
+    for (acq, band), group in pd.DataFrame(rhos).groupby(["acquisition", "band"]):
+        z = np.arctanh(np.clip(group["rho"].to_numpy(), -0.999, 0.999))
+        rows.append(
+            {
+                "analysis": "rho_j_frac_ratio_a",
+                "acquisition": acq,
+                "band": band,
+                "n": z.size,
+                "median": float(np.median(group["rho"])),
+                "above_chance": float(np.mean(group["rho"] < 0)),
+                "p": float(wilcoxon(z).pvalue),
+                "effect_size": rank_biserial(z),
+            }
+        )
+    out = pd.DataFrame(rows)
+    return out.assign(p_holm=holm(out["p"].to_numpy()))
+
+
+def figure_fourier(fourier_metrics: pd.DataFrame, path: Path) -> None:
+    """Fracción de ventanas con J significativa por banda y condición.
+
+    Parameters
+    ----------
+    fourier_metrics : pandas.DataFrame
+        Salida de :func:`fourier`.
+    path : Path
+        Ruta de salida, sin extensión.
+    """
+    import figuras_cientificas as fc
+    import matplotlib.pyplot as plt
+
+    keys = ["subject", "acquisition", "band"]
+    per_subject = fourier_metrics.groupby(keys)["j_frac_sig"].median().reset_index()
+    bands = [
+        b for b in ("delta", "theta", "alpha", "beta") if b in set(per_subject.band)
+    ]
+    acqs = _ordered_acquisitions(per_subject)
+    colors = fc.categorical(len(acqs))
+    fig, ax = plt.subplots(figsize=fc.figure_size("single_column", height_mm=65))
+    for i, acq in enumerate(acqs):
+        data = [
+            per_subject.query("acquisition == @acq and band == @b")["j_frac_sig"]
+            for b in bands
+        ]
+        pos = np.arange(len(bands)) + (i - (len(acqs) - 1) / 2) * 0.38
+        boxes = ax.boxplot(
+            data,
+            positions=pos,
+            widths=0.32,
+            patch_artist=True,
+            showfliers=False,
+            medianprops={"color": "black"},
+        )
+        for box in boxes["boxes"]:
+            box.set(facecolor=colors[i], alpha=0.85)
+        ax.plot([], [], "s", color=colors[i], label=ACQ_LABELS.get(acq, acq))
+    ax.axhline(J_CHANCE, color="0.2", linestyle=":", linewidth=0.8)
+    ax.set(
+        xticks=range(len(bands)),
+        xticklabels=bands,
+        ylabel="Ventanas con J significativa (mediana por sujeto)",
+    )
+    ax.legend(frameon=False)
+    _save(fig, path)
+
+
 def group(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> Path:
     """Estadística de grupo y figuras finales a partir de los CSV de :func:`run`.
 
@@ -1958,6 +2437,13 @@ def group(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> Path
             [stats, age_statistics(subject_summary(metrics), metadata, config.seed)],
             ignore_index=True,
         )
+    fourier_files = sorted(config.results_dir.glob("*_fourier.csv"))
+    fourier_path = fourier_files[-1] if fourier_files else None
+    if fourier_path is not None:
+        fourier_metrics = pd.read_csv(fourier_path, dtype={"subject": str})
+        stats = pd.concat(
+            [stats, fourier_tests(fourier_metrics, metrics)], ignore_index=True
+        )
     path = config.results_dir / f"{date.today().isoformat()}_group_stats.csv"
     _with_run_context(stats, config.seed).to_csv(path, index=False)
     out = config.results_dir / "figures"
@@ -1969,6 +2455,8 @@ def group(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> Path
         figure_map(pd.read_csv(maps_path, dtype={"subject": str}), out / "group_map")
     if metadata is not None:
         figure_age(subject_summary(metrics), metadata, out / "group_age")
+    if fourier_path is not None:
+        figure_fourier(fourier_metrics, out / "group_fourier")
     return path
 
 
@@ -2015,6 +2503,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     sub.add_parser("run", help="Mide canonicidad en todos los registros BIDS")
     sub.add_parser("figures", help="Figuras a partir de los últimos resultados")
     sub.add_parser("group", help="Estadística de grupo y figuras finales")
+    sub.add_parser("fourier", help="Índice J de fases de Fourier por banda")
     return parser.parse_args(argv)
 
 
@@ -2040,6 +2529,8 @@ def main(argv: list[str] | None = None) -> None:
             args.subject,
         )
         print(f"{len(written)} registros escritos en {config.bids_root}")
+    elif args.command == "fourier":
+        print(f"resultados: {fourier(config)}")
     elif args.command == "run":
         for path in run(config):
             if path is not None:
