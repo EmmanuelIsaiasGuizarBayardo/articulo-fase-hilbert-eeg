@@ -34,3 +34,7 @@ canonicity_map:                 # mapa f0 x ancho de banda, estilo Chavez et al.
 
 figures:
   style: publication            # o presentation
+
+metadata:                       # opcional: edades para el analisis de grupo
+  path: data/raw/META_File_IDs_Age_Gender_Education_Drug_Smoke_SKID_LEMON.csv
+  old_from_age: 55              # limite inferior del intervalo del grupo mayor

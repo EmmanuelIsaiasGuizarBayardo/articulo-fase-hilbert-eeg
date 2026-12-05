@@ -188,6 +188,7 @@ def _fake_metrics(rng, n_subjects=30, effect=0.0):
                         "frac_ratio_b": pc.CHANCE + shift + 0.1 * peak,
                         "peak_height": peak,
                         "fit_r2": rng.uniform(0.9, 1.0),
+                        "aperiodic_exponent": 1.4,
                         "control": pc.CHANCE,
                         "p_negative_if": 0.003,
                         "p_negative_if_rice": 0.003,
@@ -236,3 +237,37 @@ def test_peak_free_null_removes_peaks_and_keeps_preprocessing_rolloff():
         **common, psd_freqs=freqs, psd=background * rolloff, null_b="aperiodic"
     )
     assert legacy.amplitude(256, 128.0)[2] ** 2 == pytest.approx(1.0, rel=0.05)
+
+
+def _write_metadata(tmp_path, n_subjects):
+    rows = ["ID,Age,DRUG_0=negative_1=Positive"]
+    for s in range(n_subjects):
+        age = "20-25" if s % 2 == 0 else "65-70"
+        rows.append(f"sub-{s:03d},{age},{1 if s == 1 else 0}")
+    path = tmp_path / "meta.csv"
+    path.write_text("\n".join(rows), encoding="utf-8")
+    return path
+
+
+def test_load_metadata_assigns_age_groups_and_drugs(tmp_path):
+    meta = pc.load_metadata(_write_metadata(tmp_path, 4), old_from_age=55)
+    assert list(meta["subject"]) == ["000", "001", "002", "003"]
+    assert list(meta["age_group"]) == ["joven", "mayor", "joven", "mayor"]
+    assert list(meta["drug_positive"]) == [False, True, False, False]
+
+
+def test_age_statistics_detect_group_difference(tmp_path):
+    rng = np.random.default_rng(12)
+    metrics = _fake_metrics(rng, n_subjects=40)
+    metrics["aperiodic_exponent"] = 1.4
+    old = metrics["subject"].astype(int) % 2 == 1
+    metrics.loc[old, "aperiodic_exponent"] = 1.1
+    metrics.loc[old, "frac_ratio_b"] += 0.05
+    meta = pc.load_metadata(_write_metadata(tmp_path, 40), old_from_age=55)
+    stats = pc.age_statistics(pc.subject_summary(metrics), meta, seed=0)
+    exp = stats.query("analysis == 'age_aperiodic_exponent' and subset == 'all'")
+    assert (exp["effect_size"] == -1.0).all()
+    assert (exp["p_holm"] < 0.001).all()
+    beyond = stats.query("analysis == 'age_beyond_peak'")
+    assert beyond["statistic"].to_numpy() == pytest.approx(0.05, abs=0.01)
+    assert set(stats["subset"].dropna()) == {"all", "no_drugs"}

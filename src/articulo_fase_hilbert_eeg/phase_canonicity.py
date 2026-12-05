@@ -100,6 +100,8 @@ class CanonicityConfig:
         Canal y rejilla ``f0`` por ancho de banda del mapa tipo Chavez.
     figures : dict
         Estilo de ``figuras-cientificas``.
+    metadata : dict
+        ``path`` al CSV de edades y ``old_from_age``; opcional.
     """
 
     seed: int
@@ -117,6 +119,7 @@ class CanonicityConfig:
     specparam: dict[str, Any] = field(default_factory=dict)
     canonicity_map: dict[str, Any] = field(default_factory=dict)
     figures: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, (low, high) in self.bands.items():
@@ -1414,6 +1417,7 @@ def subject_summary(metrics: pd.DataFrame) -> pd.DataFrame:
             frac_ratio_a=("frac_ratio_a", "median"),
             frac_ratio_b=("frac_ratio_b", "median"),
             peak_height=("peak_height", "median"),
+            aperiodic_exponent=("aperiodic_exponent", "median"),
             control=("control", "mean"),
             n_channels=("channel", "nunique"),
         )
@@ -1690,6 +1694,243 @@ def figure_group_rho(metrics: pd.DataFrame, path: Path) -> None:
     _save(fig, path)
 
 
+# ── Edad ─────────────────────────────────────────────────────────────────────
+
+AGE_GROUPS = ("joven", "mayor")
+
+
+def load_metadata(path: Path, old_from_age: int) -> pd.DataFrame:
+    """Lee el archivo de metadatos de LEMON y asigna el grupo de edad.
+
+    Parameters
+    ----------
+    path : Path
+        CSV con columnas ``ID`` (``sub-0100xx``), ``Age`` (intervalos de 5 años,
+        ``"20-25"``) y, si existe, ``DRUG_0=negative_1=Positive``.
+    old_from_age : int
+        Límite inferior del intervalo a partir del cual el sujeto es ``mayor``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columnas ``subject`` (sin el prefijo ``sub-``), ``age_group`` y
+        ``drug_positive``.
+    """
+    raw = pd.read_csv(path, dtype=str)
+    missing = {"ID", "Age"} - set(raw.columns)
+    if missing:
+        raise ValueError(f"Faltan columnas en {path.name}: {sorted(missing)}")
+    lower = raw["Age"].str.split("-").str[0].astype(int)
+    drug = pd.to_numeric(raw.get("DRUG_0=negative_1=Positive"), errors="coerce")
+    return pd.DataFrame(
+        {
+            "subject": raw["ID"].str.removeprefix("sub-"),
+            "age_group": np.where(lower >= old_from_age, *AGE_GROUPS[::-1]),
+            "drug_positive": drug.fillna(0).to_numpy() > 0,
+        }
+    )
+
+
+def _age_comparison(group: pd.DataFrame, column: str) -> dict[str, float]:
+    """Mann-Whitney mayor frente a joven; biserial de rangos > 0 si mayor es mayor."""
+    from scipy.stats import mannwhitneyu
+
+    young = group.loc[group.age_group == "joven", column].dropna()
+    old = group.loc[group.age_group == "mayor", column].dropna()
+    test = mannwhitneyu(old, young)
+    return {
+        "median_young": float(young.median()),
+        "median_old": float(old.median()),
+        "n": young.size + old.size,
+        "statistic": float(test.statistic),
+        "p": float(test.pvalue),
+        "effect_size": 2.0 * test.statistic / (young.size * old.size) - 1.0,
+    }
+
+
+def age_tests(summary: pd.DataFrame, label: str = "all") -> pd.DataFrame:
+    """Compara jóvenes y mayores en exponente aperiódico, canonicidad y pico.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Salida de :func:`subject_summary` unida con :func:`load_metadata`.
+    label : str
+        Nombre del subconjunto (p. ej., ``"all"`` o ``"no_drugs"``).
+
+    Returns
+    -------
+    pandas.DataFrame
+        Una fila por condición, banda y variable; ``aperiodic_exponent`` es por
+        canal y no depende de la banda, así que se reporta una vez por condición.
+        Holm sobre la familia.
+    """
+    rows = []
+    for (acq, band), group in summary.groupby(["acquisition", "band"]):
+        columns = ["frac_ratio_a", "frac_ratio_b", "peak_height"]
+        if band == summary["band"].iloc[0]:
+            columns.append("aperiodic_exponent")
+        for column in columns:
+            rows.append(
+                {
+                    "analysis": f"age_{column}",
+                    "subset": label,
+                    "acquisition": acq,
+                    "band": "all" if column == "aperiodic_exponent" else band,
+                    **_age_comparison(group, column),
+                }
+            )
+    out = pd.DataFrame(rows)
+    return out.assign(p_holm=holm(out["p"].to_numpy()))
+
+
+def age_effect_beyond_peak(
+    summary: pd.DataFrame, rng: np.random.Generator, n_permutations: int = 5000
+) -> pd.DataFrame:
+    """Efecto de la edad en la canonicidad (nulo B) controlando la altura del pico.
+
+    Ajusta ``frac_ratio_b ~ 1 + peak_height + mayor`` por mínimos cuadrados; el
+    ``p`` del coeficiente de edad sale de permutar el grupo de edad.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Resumen por sujeto unido con los metadatos.
+    rng : numpy.random.Generator
+        Generador para las permutaciones.
+    n_permutations : int
+        Número de permutaciones.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Efecto de edad sin y con el pico, pendiente del pico y ``p`` de permutación,
+        para alfa y beta en cada condición.
+    """
+    rows = []
+    for (acq, band), group in summary.groupby(["acquisition", "band"]):
+        if band not in ("alpha", "beta"):
+            continue
+        group = group.dropna(subset=["frac_ratio_b", "peak_height"])
+        old = (group["age_group"] == "mayor").to_numpy(dtype=float)
+        y, peak = group["frac_ratio_b"].to_numpy(), group["peak_height"].to_numpy()
+
+        def fit(
+            groups: FloatArray, peak: FloatArray = peak, y: FloatArray = y
+        ) -> FloatArray:
+            design = np.column_stack([np.ones_like(y), peak, groups])
+            return np.linalg.lstsq(design, y, rcond=None)[0]
+
+        coef = fit(old)
+        null = np.array([fit(rng.permutation(old))[2] for _ in range(n_permutations)])
+        rows.append(
+            {
+                "analysis": "age_beyond_peak",
+                "acquisition": acq,
+                "band": band,
+                "n": y.size,
+                "median": float(np.mean(y[old == 1]) - np.mean(y[old == 0])),
+                "statistic": float(coef[2]),
+                "effect_size": float(coef[1]),
+                "p": float(np.mean(np.abs(null) >= abs(coef[2]))),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def age_statistics(
+    summary: pd.DataFrame, metadata: pd.DataFrame, seed: int
+) -> pd.DataFrame:
+    """Pruebas de edad completas, con y sin sujetos con prueba de drogas positiva.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Salida de :func:`subject_summary`.
+    metadata : pandas.DataFrame
+        Salida de :func:`load_metadata`.
+    seed : int
+        Semilla de las permutaciones.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Filas ``age_*`` y ``age_beyond_peak``.
+    """
+    merged = summary.merge(metadata, on="subject", how="inner")
+    if merged["subject"].nunique() < summary["subject"].nunique():
+        warnings.warn(
+            "Sujetos sin metadatos; se excluyen del análisis de edad", stacklevel=2
+        )
+    clean = merged[~merged["drug_positive"]]
+    return pd.concat(
+        [
+            age_tests(merged, "all"),
+            age_tests(clean, "no_drugs"),
+            age_effect_beyond_peak(merged, np.random.default_rng(seed)),
+        ],
+        ignore_index=True,
+    )
+
+
+def figure_age(summary: pd.DataFrame, metadata: pd.DataFrame, path: Path) -> None:
+    """Exponente aperiódico y canonicidad alfa y beta por grupo de edad.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Salida de :func:`subject_summary`.
+    metadata : pandas.DataFrame
+        Salida de :func:`load_metadata`.
+    path : Path
+        Ruta de salida, sin extensión.
+    """
+    import figuras_cientificas as fc
+    import matplotlib.pyplot as plt
+
+    merged = summary.merge(metadata, on="subject")
+    acqs = _ordered_acquisitions(merged)
+    panels = [
+        ("aperiodic_exponent", "alpha", "Exponente aperiódico β"),
+        ("frac_ratio_b", "alpha", "Canonicidad alfa (nulo B)"),
+        ("frac_ratio_b", "beta", "Canonicidad beta (nulo B)"),
+    ]
+    colors = fc.categorical(len(AGE_GROUPS))
+    fig, axes = plt.subplots(
+        1, 3, figsize=fc.figure_size("double_column", height_mm=65)
+    )
+    for ax, (column, band, title) in zip(axes, panels, strict=True):
+        part = merged[merged.band == band]
+        for i, age in enumerate(AGE_GROUPS):
+            data = [
+                part.query("acquisition == @a and age_group == @age")[column]
+                for a in acqs
+            ]
+            pos = np.arange(len(acqs)) + (i - 0.5) * 0.38
+            boxes = ax.boxplot(
+                data,
+                positions=pos,
+                widths=0.32,
+                patch_artist=True,
+                showfliers=False,
+                medianprops={"color": "black"},
+            )
+            for box in boxes["boxes"]:
+                box.set(facecolor=colors[i], alpha=0.85)
+            ax.plot([], [], "s", color=colors[i], label=age.capitalize())
+        ax.set(
+            xticks=range(len(acqs)),
+            xticklabels=[ACQ_LABELS.get(a, a) for a in acqs],
+            title=title,
+        )
+        if column == "frac_ratio_b":
+            ax.axhline(CHANCE, color="0.2", linestyle=":", linewidth=0.8)
+    axes[0].legend(frameon=False)
+    for ax, label in zip(axes, "abc", strict=True):
+        fc.panel_label(ax, label)
+    _save(fig, path)
+
+
 def group(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> Path:
     """Estadística de grupo y figuras finales a partir de los CSV de :func:`run`.
 
@@ -1711,6 +1952,12 @@ def group(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> Path
     fc.use_style(config.figures.get("style", "publication"))
     metrics = pd.read_csv(metrics_path, dtype={"subject": str})
     stats = group_statistics(metrics)
+    metadata = _configured_metadata(config)
+    if metadata is not None:
+        stats = pd.concat(
+            [stats, age_statistics(subject_summary(metrics), metadata, config.seed)],
+            ignore_index=True,
+        )
     path = config.results_dir / f"{date.today().isoformat()}_group_stats.csv"
     _with_run_context(stats, config.seed).to_csv(path, index=False)
     out = config.results_dir / "figures"
@@ -1720,7 +1967,19 @@ def group(metrics_path: Path, maps_path: Path, config: CanonicityConfig) -> Path
     figure_topographies(metrics, "beta", out / "group_topographies_beta")
     if maps_path.exists():
         figure_map(pd.read_csv(maps_path, dtype={"subject": str}), out / "group_map")
+    if metadata is not None:
+        figure_age(subject_summary(metrics), metadata, out / "group_age")
     return path
+
+
+def _configured_metadata(config: CanonicityConfig) -> pd.DataFrame | None:
+    """Metadatos de edad si la configuración los declara y el archivo existe."""
+    spec = config.metadata
+    if not spec or not Path(spec["path"]).exists():
+        if spec:
+            warnings.warn(f"No existe {spec['path']}; se omite la edad", stacklevel=2)
+        return None
+    return load_metadata(Path(spec["path"]), int(spec.get("old_from_age", 55)))
 
 
 # ── Línea de comandos ────────────────────────────────────────────────────────

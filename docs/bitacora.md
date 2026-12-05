@@ -4,6 +4,26 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-12-05: edad en LEMON
+
+- **Qué se hizo y con qué parámetros:** `phase_canonicity group` con
+  `metadata.path` apuntando al archivo de metadatos de LEMON
+  (`META_File_IDs_Age_Gender_Education_Drug_Smoke_SKID_LEMON.csv`, mismos
+  identificadores que el EEG). Grupo mayor: intervalo de edad desde 55 años. Mann-Whitney
+  mayor frente a joven con Holm, repetido sin los 12 sujetos con prueba de drogas
+  positiva (4 con benzodiacepinas), y regresión de la canonicidad contra pico y
+  grupo con 5000 permutaciones.
+- **Datos:** corrida del 2026-11-29 con el nulo B corregido; 137 jóvenes (20 a 40
+  años) y 65 mayores (55 a 80 años).
+- **Qué se observó:** el exponente aperiódico baja con la edad (mediana 1.45 frente a
+  1.19 con ojos cerrados, 1.41 frente a 1.08 con ojos abiertos; biserial −0.72 y
+  −0.80), como anticipó el Dr. Müller. La canonicidad alfa baja con la edad (35 %
+  frente a 22 % con ojos cerrados) y la beta sube (16 % frente a 22 %), igual que la
+  altura de sus picos. El pico explica ~60 % del efecto de edad; el resto sigue
+  significativo (p de permutación entre 0.003 y 0.035). Sin cambios al excluir drogas.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** nuevo.
+
 ## 2026-11-29: el nulo B conserva el filtrado del preprocesamiento
 
 - **Qué se hizo y con qué parámetros:** el espectro del nulo B pasa a ser, frecuencia

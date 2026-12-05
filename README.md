@@ -76,7 +76,7 @@ correrlo omite lo hecho. Al final une las partes en CSV fechados, con la semilla
 SHA y el estado del árbol en sus columnas `run_*`; `figures` genera los
 PDF con `figuras-cientificas` y su revisión de daltonismo; `group` hace la estadística
 por sujeto (Wilcoxon contra el azar y entre condiciones, ρ intra-sujeto, Holm) y las
-figuras de grupo.
+figuras de grupo; si `metadata.path` existe, agrega la comparación por edad.
 
 ## Importar desde libretas
 
