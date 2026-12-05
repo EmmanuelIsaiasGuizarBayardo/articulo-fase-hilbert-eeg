@@ -288,6 +288,7 @@ def j_config(config):
         "lag_samples": 1,
         "n_walks": 100,
         "n_repeats": 60,
+        "envelope_s": 1.0,
     }
     return replace(config, fourier=fourier, bands={"alpha": (8.0, 13.0)})
 
@@ -338,3 +339,57 @@ def test_j_separates_rossler_from_its_ft_surrogate(j_config, j_thresholds):
         pc.FourierTask((x,), SFREQ, j_thresholds, j_config, np.random.SeedSequence(16))
     )[0]
     assert row["j_median"] < row["j_median_surrogate"] - 0.1
+
+
+def _bursty_noise(rng, n):
+    from scipy.signal import butter, sosfiltfilt
+
+    t = np.arange(n) / SFREQ
+    background = np.cumsum(rng.standard_normal(n))
+    background -= np.convolve(background, np.ones(64) / 64, mode="same")
+    alpha = pc.bandpass(rng.standard_normal(n), (8.0, 13.0), SFREQ, order=4)
+    gate = (np.sin(2 * np.pi * t / rng.uniform(2, 5) + rng.uniform(0, 6)) > 0.3) * 1.0
+    gate = sosfiltfilt(butter(2, 1.0, fs=SFREQ, output="sos"), gate)
+    return background / background.std() + 4 * gate * alpha / alpha.std()
+
+
+def test_envelope_surrogate_explains_bursts_of_linear_noise(j_config, j_thresholds):
+    # Ruido lineal con ráfagas: supera al sustituto FT, pero no al de envolvente.
+    rng = np.random.default_rng(17)
+    rows = [
+        pc.analyze_channel_fourier(
+            pc.FourierTask(
+                (_bursty_noise(rng, int(SFREQ * 120)),),
+                SFREQ,
+                j_thresholds,
+                j_config,
+                np.random.SeedSequence(k),
+            )
+        )[0]
+        for k in range(30)
+    ]
+    data = np.mean([r["j_frac_sig"] for r in rows])
+    ft = np.mean([r["j_frac_sig_surrogate"] for r in rows])
+    envelope = np.mean([r["j_frac_sig_envelope"] for r in rows])
+    assert data > 2 * ft
+    assert envelope > 0.5 * data
+
+
+def test_envelope_surrogate_keeps_the_slow_band_envelope():
+    from scipy.signal import hilbert
+
+    rng = np.random.default_rng(18)
+    config = replace(pc.load_config(), fourier={"envelope_s": 1.0})
+    x = _bursty_noise(rng, int(SFREQ * 120))
+    s = pc.envelope_surrogate(x, (8.0, 13.0), SFREQ, config, rng)
+
+    def env(v):
+        b = pc.bandpass(v, (8.0, 13.0), SFREQ, order=4)
+        return np.convolve(np.abs(hilbert(b)), np.ones(256) / 256, mode="valid")
+
+    assert np.corrcoef(env(x), env(s))[0, 1] > 0.8
+    np.testing.assert_allclose(
+        np.abs(np.fft.rfft(s))[1:200].mean(),
+        np.abs(np.fft.rfft(x - x.mean()))[1:200].mean(),
+        rtol=0.2,
+    )

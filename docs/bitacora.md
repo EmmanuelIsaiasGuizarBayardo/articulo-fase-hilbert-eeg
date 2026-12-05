@@ -4,6 +4,24 @@
      tocar. Una entrada por experimento o corrida que cambie resultados, la más
      reciente arriba. -->
 
+## 2026-12-05: control de ráfagas para J
+
+- **Qué se hizo y con qué parámetros:** J en LEMON superó a su sustituto FT en todas
+  las bandas (alfa EC: 5.4 % frente a 0.6 %), pero el sustituto FT también destruye
+  la no estacionariedad. Se agregó `envelope_surrogate`: sustituto FT cuya
+  componente de banda lleva la envolvente lenta del dato (suavizado de 1 s,
+  `fourier.envelope_s`), con el resto del espectro como sustituto ordinario. `group`
+  agrega `j_vs_envelope` (Wilcoxon pareado unilateral).
+- **Datos:** simulaciones; ruido 1/f con ráfagas de alfa sin determinismo, Rössler
+  caótico y ruido estacionario tipo LEMON.
+- **Qué se observó:** las ráfagas de ruido lineal inflan J frente al sustituto FT (2.8
+  % frente a 0.6 % en ventanas de 30 s a 250 Hz; 20.6 % frente a 0.6 % en ventanas de
+  10 s a 128 Hz), y el sustituto con envolvente lo explica (3.9 % y 21.5 %). El
+  Rössler conserva su firma (J 0.42 frente a 0.79 del sustituto con envolvente).
+  Con ruido estacionario, el nuevo sustituto queda en niveles de azar.
+- **Quién:** Emmanuel Isaías Guízar Bayardo.
+- **Tipo:** nuevo; pendiente de correr en LEMON.
+
 ## 2026-12-05: índice J de fases de Fourier
 
 - **Qué se hizo y con qué parámetros:** subcomando `fourier` con el índice J de

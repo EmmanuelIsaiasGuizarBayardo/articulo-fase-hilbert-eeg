@@ -1526,14 +1526,63 @@ def _j_windows(
     return np.stack(windows)
 
 
+def envelope_surrogate(
+    segment: FloatArray,
+    band: tuple[float, float],
+    sfreq: float,
+    config: CanonicityConfig,
+    rng: np.random.Generator,
+) -> FloatArray:
+    """Sustituto FT con la envolvente lenta de la banda del dato.
+
+    Conserva el espectro completo y la modulación lenta de amplitud (las ráfagas)
+    de la banda, y aleatoriza las fases de Fourier de la portadora: es la hipótesis
+    nula de ruido lineal no estacionario. La parte fuera de la banda se conserva
+    como sustituto FT ordinario, porque su fuga por los bordes de la ventana también
+    afecta las fases dentro de la banda.
+
+    Parameters
+    ----------
+    segment : ndarray of shape (n_times,)
+        Segmento contiguo del canal.
+    band : tuple of float
+        Banda en Hz.
+    sfreq : float
+        Frecuencia de muestreo en Hz.
+    config : CanonicityConfig
+        Usa ``filter_order`` y ``fourier.envelope_s`` (escala de suavizado).
+    rng : numpy.random.Generator
+        Generador aleatorio.
+
+    Returns
+    -------
+    ndarray of shape (n_times,)
+        Sustituto con la envolvente lenta de la banda del dato.
+    """
+    order = config.filter_order
+    full = ft_surrogate(segment - segment.mean(), rng)
+    carrier = bandpass(full, band, sfreq, order)
+    smoothing = butter(
+        2, 1.0 / float(config.fourier["envelope_s"]), fs=sfreq, output="sos"
+    )
+
+    def slow_envelope(x: FloatArray) -> FloatArray:
+        return np.maximum(sosfiltfilt(smoothing, np.abs(hilbert(x))), EPS)
+
+    data_band = bandpass(segment, band, sfreq, order)
+    return full - carrier + carrier * slow_envelope(data_band) / slow_envelope(carrier)
+
+
 def analyze_channel_fourier(task: FourierTask) -> list[dict[str, float | str]]:
-    """J por ventana y banda para un canal, con un sustituto FT de control.
+    """J por ventana y banda para un canal, con dos sustitutos de control.
 
     El sustituto conserva el espectro de cada segmento y aleatoriza sus fases de
     Fourier, y se corta en las mismas ventanas. Si su J también resulta
     significativa, el resultado del canal no viene de las fases sino del espectro
     o de la fuga por los bordes de la ventana, que domina con espectros muy
-    empinados.
+    empinados. El segundo sustituto conserva además la envolvente lenta de cada
+    banda: si los datos no lo superan, J refleja ráfagas de amplitud y no
+    estructura de fases propia.
 
     Parameters
     ----------
@@ -1544,8 +1593,9 @@ def analyze_channel_fourier(task: FourierTask) -> list[dict[str, float | str]]:
     -------
     list of dict
         Una fila por banda: ``j_median``, ``j_frac_sig`` (curva univariada),
-        ``j_frac_sig_universal``, ``j_median_surrogate``, ``j_frac_sig_surrogate`` y
-        ``j_n_windows``.
+        ``j_frac_sig_universal``, ``j_n_windows`` y, para cada sustituto
+        (``_surrogate``: FT; ``_envelope``: :func:`envelope_surrogate`), su mediana y
+        su fracción significativa.
     """
     params = task.config.fourier
     length, lag = int(params["window_s"] * task.sfreq), int(params["lag_samples"])
@@ -1557,10 +1607,15 @@ def analyze_channel_fourier(task: FourierTask) -> list[dict[str, float | str]]:
     }
     freqs = np.fft.rfftfreq(length, 1.0 / task.sfreq)
     rows = []
-    for name, (low, high) in task.config.bands.items():
-        bins = (freqs >= low) & (freqs < high)
+    for name, band in task.config.bands.items():
+        bins = (freqs >= band[0]) & (freqs < band[1])
         thresholds = task.thresholds[name]
         row: dict[str, float | str] = {"band": name}
+        enveloped = tuple(
+            envelope_surrogate(seg, band, task.sfreq, task.config, rng)
+            for seg in task.segments
+        )
+        windows["_envelope"] = _j_windows(enveloped, task, length, lag)
         for suffix, data in windows.items():
             values = j_index(*lagged_phases(data, lag, length, bins))
             row[f"j_median{suffix}"] = float(np.median(values))
@@ -2254,6 +2309,8 @@ def fourier_tests(fourier_metrics: pd.DataFrame, metrics: pd.DataFrame) -> pd.Da
       por sujeto contra el 1 %.
     - ``j_vs_surrogate``: Wilcoxon pareado unilateral, datos frente al sustituto FT
       de control; ``median`` reporta la fracción significativa del sustituto.
+    - ``j_vs_envelope``: igual, frente al sustituto que conserva la envolvente
+      lenta de la banda (ráfagas); si existe en el CSV.
     - ``j_ec_vs_eo``: Wilcoxon pareado entre condiciones.
     - ``rho_j_frac_ratio_a``: ρ de Spearman intra-sujeto entre canales de la
       mediana de J y la canonicidad contra el nulo A; negativa si la estructura
@@ -2309,6 +2366,10 @@ def fourier_tests(fourier_metrics: pd.DataFrame, metrics: pd.DataFrame) -> pd.Da
                 "effect_size": rank_biserial(diff),
             }
         )
+    if "j_frac_sig_envelope" in fourier_metrics:
+        rows.extend(
+            _paired_rows(fourier_metrics, keys, "j_frac_sig_envelope", "j_vs_envelope")
+        )
     for band, group in per_subject.groupby("band"):
         wide = group.pivot(
             index="subject", columns="acquisition", values="j_frac_sig"
@@ -2328,6 +2389,35 @@ def fourier_tests(fourier_metrics: pd.DataFrame, metrics: pd.DataFrame) -> pd.Da
     out["p_holm"] = out.groupby("analysis")["p"].transform(lambda p: holm(p.to_numpy()))
     joined = fourier_metrics.merge(metrics, on=[*keys, "channel"])
     return pd.concat([out, _rho_j_canonicity(joined)], ignore_index=True)
+
+
+def _paired_rows(
+    fourier_metrics: pd.DataFrame, keys: list[str], control: str, label: str
+) -> list[dict[str, Any]]:
+    """Wilcoxon pareado unilateral de J significativa: datos frente a un control."""
+    from scipy.stats import wilcoxon
+
+    paired = (
+        fourier_metrics.groupby(keys)[["j_frac_sig", control]].median().reset_index()
+    )
+    rows = []
+    for (acq, band), group in paired.groupby(["acquisition", "band"]):
+        diff = (group["j_frac_sig"] - group[control]).to_numpy()
+        rows.append(
+            {
+                "analysis": label,
+                "acquisition": acq,
+                "band": band,
+                "n": diff.size,
+                "median": float(np.median(group[control])),
+                "above_chance": float(np.mean(diff > 0)),
+                "p": float(wilcoxon(diff, alternative="greater").pvalue)
+                if np.any(diff)
+                else 1.0,
+                "effect_size": rank_biserial(diff),
+            }
+        )
+    return rows
 
 
 def _rho_j_canonicity(joined: pd.DataFrame) -> pd.DataFrame:
